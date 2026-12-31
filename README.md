@@ -1,6 +1,6 @@
 # Blood Racer
 
-My first experiment with [Blood](https://github.com/anomalyco/blood), a new systems programming language: a top-down arcade racing game that runs in the browser.
+My first experiment with [Blood](https://github.com/anomalyco/blood), a new systems programming language: a 3D arcade racing game that runs in the browser.
 
 **Play:** download `play.html` and double-click it. It works offline.
 
@@ -15,7 +15,7 @@ My first experiment with [Blood](https://github.com/anomalyco/blood), a new syst
 | Arrows / WASD | Drive |
 | Space | Drift |
 | Shift | Boost |
-| Esc / R / M | Pause / restart / mute |
+| C / Esc / R / M | Camera / pause / restart / mute |
 
 ## How it's built
 
