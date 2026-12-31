@@ -38,6 +38,9 @@ pub struct Input {
     pub boost: bool
     pub use_item: bool
     pub hop: bool
+    pub drs: bool
+    pub engine: u32      // 0 eco, 1 standard, 2 push
+    pub pit_tyre: u32    // compound to fit at the next stop
 }
 
 @derive(Copy)
@@ -69,4 +72,20 @@ pub struct Car {
     pub hop_wait: f32
     pub slipping: bool    // in another car's slipstream
     pub use_held: bool
+    pub tyre: u32
+    pub wear: f32        // 0 new .. 1 gone
+    pub fuel: f32        // 0..1
+    pub temp: f32        // engine, over 0.92 loses power
+    pub damage: f32      // front wing 0..1
+    pub wing: u32        // 0 low, 1 medium, 2 high downforce
+    pub engine: u32
+    pub drs: bool
+    pub drs_ready: bool
+    pub in_pit: bool
+    pub served: bool
+    pub pit_time: f32
+    pub stops: u32
+    pub grip: f32        // multipliers worked out in f1.blood
+    pub power: f32
+    pub top: f32
 }

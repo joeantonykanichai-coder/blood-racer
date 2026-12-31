@@ -1,6 +1,6 @@
 namespace racer
 
-pub const TRACK_COUNT: u32 = 3
+pub const TRACK_COUNT: u32 = 4
 const SPACING: f32 = 4.0
 
 fn pt(x: f32, y: f32) -> Point { Point { x: x, y: y } }
@@ -43,6 +43,40 @@ fn controls(id: u32) -> Vec<Point> {
         c.push(pt(-40.0, 85.0))
         c.push(pt(-95.0, 55.0))
         c.push(pt(-90.0, 12.0))
+    } else if id == 3 {
+        // grand prix: about 3 km
+        c.push(pt(0.0, 0.0))
+        c.push(pt(150.0, 0.0))
+        c.push(pt(300.0, 0.0))
+        c.push(pt(430.0, 0.0))
+        c.push(pt(505.0, 35.0))
+        c.push(pt(500.0, 110.0))
+        c.push(pt(430.0, 135.0))
+        c.push(pt(345.0, 125.0))
+        c.push(pt(295.0, 175.0))
+        c.push(pt(335.0, 240.0))
+        c.push(pt(450.0, 240.0))
+        c.push(pt(570.0, 225.0))
+        c.push(pt(665.0, 275.0))
+        c.push(pt(675.0, 370.0))
+        c.push(pt(600.0, 430.0))
+        c.push(pt(500.0, 405.0))
+        c.push(pt(405.0, 355.0))
+        c.push(pt(300.0, 385.0))
+        c.push(pt(185.0, 435.0))
+        c.push(pt(60.0, 440.0))
+        c.push(pt(-90.0, 440.0))
+        c.push(pt(-250.0, 440.0))
+        c.push(pt(-355.0, 420.0))
+        c.push(pt(-385.0, 355.0))
+        c.push(pt(-325.0, 315.0))
+        c.push(pt(-230.0, 305.0))
+        c.push(pt(-170.0, 245.0))
+        c.push(pt(-220.0, 175.0))
+        c.push(pt(-325.0, 150.0))
+        c.push(pt(-355.0, 70.0))
+        c.push(pt(-285.0, 8.0))
+        c.push(pt(-150.0, 0.0))
     } else {
         // fast: long straights and sweepers
         c.push(pt(0.0, 0.0))
@@ -111,7 +145,7 @@ pub fn load_track(id: u32) -> Track {
     for k in 0..5 {
         pads.push(pts[(count * (2 * k + 1)) / 10])
     }
-    let half: f32 = if id == 1 { 7.5 } else { 9.0 }
+    let half: f32 = if id == 1 { 7.5 } else if id == 3 { 10.0 } else { 9.0 }
     let length: f32 = step * count.to_f64().to_f32()
     Track { points: move pts, half_width: half, wall: half + 4.5, pads: move pads, length: length }
 }
@@ -173,12 +207,9 @@ pub fn pose_at(t: Track, along: f32, lateral: f32) -> (Point, f32) {
     let s = along
     while s < 0.0 { s += t.length }
     while s >= t.length { s -= t.length }
-    let i: u64 = 0
-    let start: f32 = 0.0
-    while start + step <= s && i + 1 < n {
-        start += step
-        i += 1
-    }
+    let i: u64 = (s / step).to_u32().to_u64()
+    if i >= n { i = n - 1 }
+    let start: f32 = i.to_f64().to_f32() * step
     let u = (s - start) / step
     let a = t.points[i]
     let b = t.points[(i + 1) % n]

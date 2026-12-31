@@ -11,11 +11,15 @@ pub struct Game {
 }
 
 pub const SNAP_HEADER: u64 = 8
-pub const SNAP_STRIDE: u64 = 20
+pub const SNAP_STRIDE: u64 = 30
 // header, cars, then boxes (x,y,ready), oil (x,y,live) and rockets (x,y,heading,live)
-pub const SNAP_TOTAL: u64 = 244
+pub const SNAP_TOTAL: u64 = 304
 
 pub fn new_game(track_id: u32, laps: u32, skill: u32) -> Game {
+    setup_game(track_id, laps, skill, MEDIUM, 1, true)
+}
+
+pub fn setup_game(track_id: u32, laps: u32, skill: u32, tyre: u32, wing: u32, powerups: bool) -> Game {
     let t = load_track(track_id % TRACK_COUNT)
     let cars: Vec<Car> = []
     for i in 0..CAR_COUNT {
@@ -28,9 +32,19 @@ pub fn new_game(track_id: u32, laps: u32, skill: u32) -> Game {
         cars.push(Car { x: p.x, y: p.y, vx: 0.0, vy: 0.0, heading: h, steer: 0.0, boost: 0.0, boosting: false,
             drifting: false, drift_time: 0.0, offtrack: false, seg: l.seg, along: l.along, lap: 0, checkpoint: 0,
             lap_time: 0.0, best_lap: 0.0, finish_time: 0.0, place: (slot + 1).to_u32(), item: 0, item_age: 0.0, shield: 0.0,
-            spin: 0.0, hop: 0.0, hop_wait: 0.0, slipping: false, use_held: false })
+            spin: 0.0, hop: 0.0, hop_wait: 0.0, slipping: false, use_held: false,
+            tyre: if i == 0 { tyre } else { (i % 3).to_u32() + 1 }, wear: 0.0, fuel: 1.0, temp: 0.4, damage: 0.0,
+            wing: if i == 0 { wing } else { (i % 3).to_u32() }, engine: 1, drs: false, drs_ready: false, in_pit: false,
+            served: false, pit_time: 0.0, stops: 0, grip: 1.0, power: 1.0, top: 1.0 })
     }
     let items = new_items(t)
+    if !powerups {
+        for i in 0..items.boxes.len() {
+            let b = items.boxes[i]
+            b.wait = 1000000000.0
+            items.boxes[i] = b
+        }
+    }
     Game { items: move items, track: move t, cars: move cars, time: -3.0, laps: laps, skill: skill, finished: 0 }
 }
 
@@ -71,11 +85,23 @@ pub fn tick(mut g: Game, player: Input) {
         if i != 0 || done { ai_powers(g.cars, i, g.items, g.track, mut inp) }
         inputs.push(inp)
         // a spinning car has no control and bleeds speed
-        if g.cars[i].spin > 0.0 { inp = Input { throttle: 0.0, brake: 0.0, steer: 0.0, drift: false, boost: false, use_item: false, hop: false } }
+        if g.cars[i].spin > 0.0 { inp = Input { throttle: 0.0, brake: 0.0, steer: 0.0, drift: false, boost: false, use_item: false, hop: false, drs: false, engine: 1, pit_tyre: inp.pit_tyre } }
         let grip: f32 = 1.0
         let c = g.cars[i]
         let next = c
+        // is there a car close ahead to open the DRS against?
+        let chased = false
+        for j in 0..g.cars.len() {
+            let d = g.cars[j].along - c.along
+            if d < 0.0 { d += g.track.length }
+            if j != i && d > 1.0 && d < 55.0 { chased = true }
+        }
+        car_setup(mut next, inp, g.track, chased, g.laps, g.time)
+        let vx = next.vx
+        let vy = next.vy
         step_car(mut next, inp, g.track, grip)
+        crash_damage(mut next, vx, vy)
+        pit_step(mut next, inp, g.track)
         if next.spin > 0.0 {
             next.vx *= 1.0 - 1.4 * DT
             next.vy *= 1.0 - 1.4 * DT
@@ -135,6 +161,16 @@ pub fn write_snapshot(g: Game, mut out: [f32]) -> u32 {
         out[o + 18] = if c.spin > 0.0 { c.spin } else { 0.0 }
         // hop progress 1..0, negative while slipstreaming on the ground
         out[o + 19] = if c.hop > 0.0 { c.hop / HOP_TIME } else if c.slipping { -1.0 } else { 0.0 }
+        out[o + 20] = c.tyre.to_f64().to_f32()
+        out[o + 21] = c.wear
+        out[o + 22] = c.fuel
+        out[o + 23] = c.temp
+        out[o + 24] = c.damage
+        out[o + 25] = if c.drs { 2.0 } else if c.drs_ready { 1.0 } else { 0.0 }
+        out[o + 26] = if c.pit_time > 0.0 { c.pit_time } else { 0.0 }
+        out[o + 27] = c.stops.to_f64().to_f32()
+        out[o + 28] = flag(c.in_pit)
+        out[o + 29] = c.engine.to_f64().to_f32()
     }
     let at = SNAP_HEADER + SNAP_STRIDE * CAR_COUNT
     for i in 0..g.items.boxes.len() {

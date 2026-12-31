@@ -11,9 +11,11 @@ const CAP = 4096, ptr = W.blood_alloc(CAP * 4, 16) >>> 0;
 let view = null;
 const mem = () => (view && view.buffer === W.memory.buffer) ? view : (view = new Float32Array(W.memory.buffer, ptr, CAP));
 
-const TRACKS = ['Riverside', 'Hairpin', 'Speedway'], LEVELS = ['Easy', 'Medium', 'Hard'];
+const TRACKS = ['Riverside', 'Hairpin', 'Speedway', 'Grand Prix'], LEVELS = ['Easy', 'Medium', 'Hard'];
 const COLORS = ['#ffd21f', '#e8483a', '#3a8ee8', '#b35be0', '#ff8a2a', '#2fd0c0'];
-const opt = {track:0, laps:3, skill:1};
+const opt = {track:3, laps:3, skill:1, tyre:2, wing:1, items:1};
+const TYRES = ['', 'SOFT', 'MEDIUM', 'HARD'], TYRE_COLORS = ['', '#ff4a3a', '#ffd21f', '#f2f2f2'], MODES = ['ECO', 'STANDARD', 'PUSH'];
+let engineMode = 1, pitTyre = 2;
 let mode = 'menu', handle = 0n, track = null, snap = null, acc = 0, last = 0, prevSnap = null, alpha = 1, muted = false, saved = false;
 const view3 = [0,0,0], prevWheel = new Array(6).fill(null);
 
@@ -40,6 +42,8 @@ addEventListener('keydown', e => {
   if ((e.code === 'Escape' || e.code === 'KeyP') && (mode === 'race' || mode === 'pause')) togglePause();
   if (e.code === 'KeyR' && mode !== 'menu') start();
   if (e.code === 'KeyM') muted = !muted;
+  if (/^Digit[123]$/.test(e.code)) engineMode = +e.code.slice(5) - 1;
+  if (e.code === 'KeyT') pitTyre = pitTyre % 3 + 1;
   if (e.code === 'KeyC') firstPerson = !firstPerson;
   if (e.code === 'KeyG') { quality = (quality+1) % 3; resize(); }
 });
@@ -52,7 +56,7 @@ function readInput() {
   inp.t = down('ArrowUp','KeyW') ? 1 : 0;
   inp.b = down('ArrowDown','KeyS') ? 1 : 0;
   inp.s = (down('ArrowRight','KeyD') ? 1 : 0) - (down('ArrowLeft','KeyA') ? 1 : 0);
-  inp.f = (down('Space') ? 1 : 0) | (down('ShiftLeft','ShiftRight') ? 2 : 0) | (down('KeyE') ? 4 : 0) | (down('KeyQ') ? 8 : 0);
+  inp.f = (down('Space') ? 1 : 0) | (down('ShiftLeft','ShiftRight') ? 2 : 0) | (down('KeyE') ? 4 : 0) | (down('KeyQ') ? 8 : 0) | (down('KeyF') ? 16 : 0) | (engineMode << 5) | (pitTyre << 7);
   const pad = navigator.getGamepads && [...navigator.getGamepads()].find(Boolean);
   if (pad) {
     const x = pad.axes[0] || 0, bt = i => pad.buttons[i] ? pad.buttons[i].value : 0;
@@ -64,6 +68,7 @@ function readInput() {
     if (bt(1) > 0.5) inp.f |= 2;
     if (bt(5) > 0.5) inp.f |= 4;
     if (bt(4) > 0.5) inp.f |= 8;
+    if (bt(12) > 0.5) inp.f |= 16;
   }
 }
 
@@ -86,7 +91,7 @@ function sound(speed, boost) {
 }
 
 /* ---------- menus ---------- */
-const bestKey = () => `bloodracer:${opt.track}:${opt.laps}:${opt.skill}`;
+const bestKey = () => `bloodracer:f1:${opt.track}:${opt.laps}:${opt.skill}:${opt.items}`;
 const getBest = () => { try { return +localStorage.getItem(bestKey()) || 0; } catch (e) { return 0; } };
 const setBest = v => { try { localStorage.setItem(bestKey(), v); } catch (e) {} };
 const fmt = t => t > 0 ? `${Math.floor(t/60)}:${(t%60).toFixed(2).padStart(5,'0')}` : '--';
@@ -104,10 +109,16 @@ function choose(key, values, labels) {
 function showMenu() {
   mode = 'menu'; menu.hidden = false; box.textContent = '';
   el('h1', 'BLOOD RACER');
-  choose('track', [0,1,2], TRACKS); choose('laps', [1,3,5], ['1 lap','3 laps','5 laps']); choose('skill', [0,1,2], LEVELS);
+  choose('track', [0,1,2,3], TRACKS); choose('laps', [1,3,5,10], ['1 lap','3 laps','5 laps','10 laps']); choose('skill', [0,1,2], LEVELS);
+  choose('tyre', [1,2,3], ['Soft slicks','Medium slicks','Hard slicks']);
+  choose('wing', [0,1,2], ['Low wing','Medium wing','High wing']);
+  choose('items', [1,0], ['Power-ups on','Power-ups off']);
   el('p', `Your best race here: ${fmt(getBest())}`);
   button(el('div', '', 'row'), 'Race', start, 'go');
-  el('p', 'Arrows / WASD drive. Space while turning = drift. Shift = boost.');
+  el('p', 'Arrows / WASD drive. Space while turning = drift. Shift = ERS boost.');
+  el('p', 'F opens DRS on straights behind a rival. 1/2/3 set engine mode.');
+  el('p', 'Soft tyres grip most but wear fastest. To pit, take the left lane before the start line. T picks the next tyre.');
+  el('p', 'Low wing is faster on straights, high wing grips better in corners.');
   el('p', 'Long drifts fill the boost bar and give a kick on release. Cyan pads also boost.');
   el('p', 'Drive through the boxes for items, E uses them. Q hops over oil.');
   el('p', 'Tail a rival closely to slipstream. C switches the view.');
@@ -126,10 +137,10 @@ function quit() { free(); snap = null; showMenu(); }
 function start() {
   initAudio(); free();
   track = loadTrack(opt.track);
-  handle = W.racer_new(opt.track, opt.laps, opt.skill);
+  handle = W.racer_new(opt.track, opt.laps, opt.skill, opt.tyre, opt.wing, opt.items);
   if (!handle) { quit(); return; }
-  menu.hidden = true; mode = 'race'; acc = 0; saved = false; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
-  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 244);
+  menu.hidden = true; mode = 'race'; acc = 0; saved = false; engineMode = 1; pitTyre = opt.tyre; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
+  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 304);
   prevSnap = snap.slice(); camYaw = snap[10];
 }
 function results() {
@@ -333,7 +344,7 @@ function castShadows() {
   gl.clearColor(1,1,1,1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(caster); gl.uniform3fv(C.lightR, lr); gl.uniform3fv(C.lightU, lu); gl.uniform3fv(C.centre, centre);
   gl.uniform3fv(C.sunDir, sunDir); gl.uniform1f(C.radius, radius);
-  modelAt = C.m; draw(world); modelAt = U.m;
+  modelAt = C.m; drawWorld(0, 0, 1e9); modelAt = U.m;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, glc.width, glc.height);
   gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 }
@@ -380,7 +391,7 @@ function scenery(a, nrm) {
     // barrels mark the outside of sharp bends
     if (Math.abs(bend) > .6 && i%2 === 0) place('barrel', i, bend > 0 ? -1 : 1, wall + 1.2, .6);
   }
-  for (let i = 0; i < n; i += 3) for (const side of [-1, 1]) {
+  for (let i = 0; i < n; i += n > 400 ? 6 : 3) for (const side of [-1, 1]) {
     const k = (i*31 + (side+1)*17) % 97;
     place(['pine','oak','fat','pine'][k%4], i, side, wall + 5 + k%14, 2, k);
     if (k%3 === 0) place(k%2 ? 'bush' : 'rock', (i+1)%n, side, wall + 2.4, 1.2, k);
@@ -390,7 +401,7 @@ function scenery(a, nrm) {
 
 let world = null, worldFor = null;
 function buildWorld() {
-  if (world) gl.deleteBuffer(world.buf);
+  if (world) for (const t of world) gl.deleteBuffer(t.buf);
   worldFor = track;
   const a = [], P = track.pts, n = P.length, half = track.half, wall = track.wall;
   const nrm = P.map((p, i) => {
@@ -407,9 +418,9 @@ function buildWorld() {
       strip(i, s*half, s*(half+1), .02, i%2 ? '#e9e9e9' : '#d8432f');
       strip(i, s*(half+1), s*wall, 0, i%6 < 3 ? '#4d8a42' : '#47823d');
       quad(a, at(i,s*wall,0), at(i+1,s*wall,0), at(i+1,s*wall,.4), at(i,s*wall,.4), i%4 < 2 ? '#d9d5c6' : '#d8432f');
-      const p0 = at(i,s*wall,0), p1 = at(i+1,s*wall,0), ex = p1[0]-p0[0], ez = p1[2]-p0[2], el = Math.hypot(ex, ez);
+      const span = n > 400 ? 2 : 1, p0 = at(i,s*wall,0), p1 = at(i+span,s*wall,0), ex = p1[0]-p0[0], ez = p1[2]-p0[2], el = Math.hypot(ex, ez);
       // the fence's length runs along its local z, so local x points across it
-      if (el > .5) put(a, 'fence', (p0[0]+p1[0])/2, (p0[2]+p1[2])/2, ez/el, -ex/el, 1, 1, el/3.48, .2);
+      if (el > .5 && i % span === 0) put(a, 'fence', (p0[0]+p1[0])/2, (p0[2]+p1[2])/2, ez/el, -ex/el, 1, 1, el/3.48, .2);
     }
     if (i%3 === 0) strip(i, -.18, .18, .03, '#c9ccd2');
   }
@@ -422,6 +433,13 @@ function buildWorld() {
     quad(a, sp(s0,o,.04), sp(s0+cell,o,.04), sp(s0+cell,o+cell,.04), sp(s0,o+cell,.04), (i+j)%2 ? '#ffffff' : '#111111');
   }
   put(a, 'gate', P[0][0], P[0][1], f[0], f[1], 1, 1, (wall+.8)/7);
+  const step = track.length/n;
+  for (let i = 0; i < n; i++) {
+    const along = i*step;
+    if (!(along > track.length - 100 || along < 30)) continue;
+    strip(i, -(wall - .3), -(half - 2.5), .045, along > track.length - 55 && along < track.length - 30 ? '#d9a514' : '#33363d');
+    strip(i, -(half - 2.5), -(half - 2.9), .055, '#ffffff');
+  }
   for (const p of track.pads) {
     for (let k = 0; k < 12; k++) {
       const t0 = k*Math.PI/6, t1 = (k+1)*Math.PI/6;
@@ -429,7 +447,18 @@ function buildWorld() {
               [p[0]+3*Math.cos(t1),.05,p[1]+3*Math.sin(t1)], [p[0],.05,p[1]], '#20d8e8');
     }
   }
-  world = mesh(a);
+  const tiles = new Map();
+  for (let i = 0; i < a.length; i += 3*STRIDE) {
+    const x = a[i], z = a[i+2], ground = i < 6*STRIDE;
+    const key = ground ? 'ground' : `${Math.floor(x/120)},${Math.floor(z/120)}`;
+    let tile = tiles.get(key);
+    if (!tile) tiles.set(key, tile = {data:[], x:(Math.floor(x/120) + .5)*120, z:(Math.floor(z/120) + .5)*120, ground});
+    for (let k = 0; k < 3*STRIDE; k++) tile.data.push(a[i+k]);
+  }
+  world = [...tiles.values()].map(t => ({...mesh(t.data), x:t.x, z:t.z, ground:t.ground}));
+}
+function drawWorld(x, z, range) {
+  for (const t of world) if (t.ground || Math.hypot(t.x - x, t.z - z) < range) draw(t);
 }
 
 // skid marks live in a fixed ring of quads
@@ -544,7 +573,7 @@ function beep(freq, to, len, type = 'square') {
 // compares the last two states to trigger sounds and effects
 function events() {
   for (let i = 0; i < 6; i++) {
-    const o = 8+20*i, was = prevSnap[o+16], now = snap[o+16];
+    const o = 8+30*i, was = prevSnap[o+16], now = snap[o+16];
     if (was === 5 && now === 0) rings.push({car:i, t:0});
     if (i) continue;
     if (!was && now) { say(ITEMS[now] + '  -  press E'); beep(500, 1100, .18); }
@@ -559,21 +588,21 @@ const heightOf = o => snap[o+19] > 0 ? Math.sin(snap[o+19]*Math.PI)*2.2 : 0;
 function drawItems(dt) {
   const t = performance.now()/1000;
   for (let i = 0; i < 12; i++) {
-    const o = 128+3*i;
+    const o = 188+3*i;
     if (snap[o+2]) draw(crate, snap[o], snap[o+1], Math.cos(t*2+i), Math.sin(t*2+i), 1.5 + Math.sin(t*3+i)*.25);
   }
   for (let i = 0; i < 8; i++) {
-    const o = 212+4*i;
+    const o = 272+4*i;
     if (snap[o+3]) { draw(missile, snap[o], snap[o+1], Math.cos(snap[o+2]), Math.sin(snap[o+2])); if (Math.random() < .7) puff(snap[o], snap[o+1]); }
   }
   gl.enable(gl.BLEND); gl.depthMask(false);
-  for (let i = 0; i < 16; i++) { const o = 164+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1]); }
+  for (let i = 0; i < 16; i++) { const o = 224+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1]); }
   for (let i = 0; i < 6; i++) {
-    const o = 8+20*i;
+    const o = 8+30*i;
     if (snap[o+17] > 0 && !(i === 0 && firstPerson)) draw(bubble, i ? snap[o] : view3[0], i ? snap[o+1] : view3[1], Math.cos(snap[o+2]), Math.sin(snap[o+2]), heightOf(o));
   }
   for (let i = rings.length-1; i >= 0; i--) {
-    const r = rings[i], o = 8+20*r.car, size = 2 + r.t*40;
+    const r = rings[i], o = 8+30*r.car, size = 2 + r.t*40;
     r.t += dt;
     if (r.t > .4) rings.splice(i, 1); else draw(ring, snap[o], snap[o+1], size, 0);
   }
@@ -587,6 +616,31 @@ function powerHud(dt) {
   if (snap[8+17] > 0) text(`SHIELD ${Math.ceil(snap[8+17])}`, 18, 150, 18, 'left', '#5fd0ff');
   noteTime -= dt;
   if (noteTime > 0 && snap[0]) text(note, vw/2, vh*.3, 28, 'center', '#ffffff');
+}
+
+function bar(x, y, w, v, color, label) {
+  g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(x, y, w, 8);
+  g.fillStyle = color; g.fillRect(x, y, w*Math.max(0, Math.min(1, v)), 8);
+  text(label, x + w + 8, y + 9, 12);
+}
+function carPanel() {
+  const o = 8, x = 16, y = vh - 138, tyre = snap[o+20], wear = snap[o+21], temp = snap[o+23];
+  g.fillStyle = 'rgba(8,10,14,.6)'; g.fillRect(x - 8, y - 26, 236, 156);
+  g.lineWidth = 5; g.strokeStyle = TYRE_COLORS[tyre]; g.beginPath(); g.arc(x + 12, y - 6, 11, 0, 7); g.stroke();
+  text(TYRES[tyre], x + 32, y, 15, 'left', TYRE_COLORS[tyre]);
+  const kmh = snap[o+3]*3.6, gear = Math.max(1, Math.min(8, Math.floor(kmh/30) + 1));
+  text(kmh < 1 ? 'N' : `GEAR ${gear}`, x + 215, y, 15, 'right');
+  bar(x, y + 14, 140, 1 - wear, wear < .35 ? '#5dff6a' : wear < .62 ? '#ffd21f' : '#ff4a3a', 'tyre life');
+  bar(x, y + 32, 140, snap[o+22], '#6ab7ff', 'fuel');
+  bar(x, y + 50, 140, temp, temp < .75 ? '#c9ccd2' : temp < .92 ? '#ffb020' : '#ff4a3a', temp > .92 ? 'OVERHEAT' : 'engine heat');
+  bar(x, y + 68, 140, 1 - snap[o+24], snap[o+24] < .3 ? '#c9ccd2' : '#ff4a3a', 'front wing');
+  text(`${MODES[snap[o+29]]}  (1/2/3)`, x, y + 95, 13);
+  text(`next: ${TYRES[pitTyre]} (T)`, x, y + 113, 13, 'left', TYRE_COLORS[pitTyre]);
+  const drs = snap[o+25];
+  text(drs === 2 ? 'DRS OPEN' : drs === 1 ? 'DRS: press F' : 'DRS', x + 215, y + 95, 13, 'right', drs === 2 ? '#5dff6a' : drs === 1 ? '#ffd21f' : '#777777');
+  if (snap[o+26] > 0) text(`PIT STOP ${snap[o+26].toFixed(1)}`, vw/2, vh*.4, 40, 'center', '#ffd21f');
+  else if (snap[o+28]) text('PIT LANE - speed limited', vw/2, vh*.4, 20, 'center', '#ffd21f');
+  else if (wear > .62 || snap[o+24] > .5) text('BOX BOX - pit lane on the left', vw/2, vh*.14, 20, 'center', '#ff8a5a');
 }
 
 let fps = 0, fpsFrames = 0, fpsClock = 0;
@@ -603,9 +657,9 @@ function scene(dt) {
   gl.clear(gl.DEPTH_BUFFER_BIT);
   if (!snap) {
     // menu: slow fly-around of the chosen track
-    const cx = (track.minX+track.maxX)/2, cz = (track.minY+track.maxY)/2, r = (track.maxX-track.minX)*.6 + 60, t = performance.now()/9000;
+    const cx = (track.minX+track.maxX)/2, cz = (track.minY+track.maxY)/2, r = Math.min((track.maxX-track.minX)*.6 + 60, 230), t = performance.now()/9000;
     camera(cx + Math.cos(t)*r, r*.6, cz + Math.sin(t)*r, cx, 0, cz, 1);
-    draw(world); return;
+    drawWorld(0, 0, 1e9); return;
   }
   const x = view3[0], z = view3[1], h = view3[2], speed = snap[11];
   // the camera trails the heading a little, so slides are visible
@@ -615,13 +669,13 @@ function scene(dt) {
   const jump = heightOf(8);
   if (firstPerson) camera(x + c*.3, 1.75 + jump, z + s*.3, x + c*20, 1.2 + jump*.6, z + s*20, fov);
   else camera(x - c*9.5, 4.6, z - s*9.5, x + c*7, .8, z + s*7, fov);
-  draw(world);
+  drawWorld(x + c*150, z + s*150, 420);
   gl.enable(gl.BLEND); gl.depthMask(false);
   if (skidCount) draw({buf:skidBuf, n:skidCount*6});
-  for (let i = 0; i < 6; i++) { const o = 8+20*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
+  for (let i = 0; i < 6; i++) { const o = 8+30*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
   gl.disable(gl.BLEND); gl.depthMask(true);
   for (let i = 0; i < 6; i++) {
-    const o = 8+20*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
+    const o = 8+30*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
     const ch = i ? snap[o+2] : h;
     if (snap[o+6] && mode === 'race') {
       const w = [cx - Math.cos(ch)*1.4, cz - Math.sin(ch)*1.4];
@@ -681,14 +735,14 @@ function hud() {
   const bw = Math.min(260, vw*0.4), bx = (vw - bw)/2, by = firstPerson ? 40 : vh - 36;
   g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(bx-3, by-3, bw+6, 20);
   g.fillStyle = snap[o+5] ? '#ff7a18' : '#20d8e8'; g.fillRect(bx, by, bw*snap[o+4], 14);
-  text(snap[o+6] ? 'DRIFT!' : 'BOOST (Shift)', vw/2, by - 10, 14, 'center', snap[o+6] ? '#ffb020' : '#fff');
+  text(snap[o+6] ? 'DRIFT!' : 'ERS (Shift)', vw/2, by - 10, 14, 'center', snap[o+6] ? '#ffb020' : '#fff');
   // minimap
   const size = Math.min(170, vw*0.25), sx = track.maxX-track.minX, sy = track.maxY-track.minY, k = size/Math.max(sx, sy);
   g.save(); g.translate(vw - sx*k - 20, 44); g.scale(k, k); g.translate(-track.minX, -track.minY);
   g.lineWidth = 7/k; g.strokeStyle = 'rgba(0,0,0,.6)'; g.stroke(track.path);
   g.lineWidth = 2/k; g.strokeStyle = '#ccc'; g.stroke(track.path);
   for (let i = 5; i >= 0; i--) {
-    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+20*i], snap[9+20*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
+    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+30*i], snap[9+30*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
   }
   g.restore();
   if (snap[0] === 0) text(String(Math.ceil(snap[1])), vw/2, vh*0.35, 110, 'center', '#ffd21f');
@@ -707,7 +761,7 @@ function frame(now) {
     if (steps) {
       prevSnap.set(snap);
       W.racer_step(handle, inp.t, inp.b, inp.s, inp.f, steps);
-      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, 244));
+      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, 304));
       events();
     }
     // blend the last two states so motion stays even on 120/144 Hz screens
@@ -725,6 +779,7 @@ function frame(now) {
   if (snap && firstPerson) cockpit();
   if (snap && mode === 'race') cornerWarning();
   if (snap) powerHud(mode === 'race' ? dt : 0);
+  if (snap) carPanel();
   if (snap) { hud(); sound(snap[11], snap[13]); } else sound(0, 0);
   drawFps(now);
 }

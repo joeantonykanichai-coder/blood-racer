@@ -35,7 +35,7 @@ test "AI field finishes three laps everywhere" {
             let level: u32 = skill.to_u32()
             let g = new_game(id, 3, level)
             let ticks: u64 = 0
-            while g.finished < 6 && ticks < 120 * 240 {
+            while g.finished < 6 && ticks < 120 * 420 {
                 let inp = ai_input(g.cars, 0, g.track, level, g.time)
                 tick(mut g, inp)
                 ticks += 1
@@ -72,4 +72,25 @@ test "power-ups get used and land hits" {
     dbg(spins)
     assert g.finished == 6
     assert picks > 0
+}
+
+test "grand prix: tyres wear, pit stops happen, everyone finishes" {
+    let g = new_game(3, 5, 1)
+    let ticks: u64 = 0
+    while g.finished < 6 && ticks < 120 * 900 {
+        let inp = ai_input(g.cars, 0, g.track, 1, g.time)
+        tick(mut g, inp)
+        ticks += 1
+    }
+    dbg(g.track.length)
+    let stops: u32 = 0
+    for k in 0..6 {
+        stops += g.cars[k].stops
+        dbg(g.cars[k].finish_time)
+        dbg(g.cars[k].wear)
+        dbg(g.cars[k].damage)
+    }
+    dbg(stops)
+    assert g.finished == 6
+    assert stops > 0
 }

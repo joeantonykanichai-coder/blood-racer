@@ -33,3 +33,5 @@ python3 make_html.py
 
 
 Power-ups: E uses an item, Q hops, G changes graphics quality, C switches the view.
+
+F1 mode: tyres and pit stops (T), engine modes (1/2/3), DRS (F), wing setup and a Grand Prix circuit.

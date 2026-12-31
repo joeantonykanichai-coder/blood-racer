@@ -36,23 +36,23 @@ pub fn step_car(mut c: Car, inp: Input, t: Track, grip_scale: f32) {
     c.boosting = inp.boost && c.boost > 0.0
     if c.boosting { c.boost = limit(c.boost - 0.38 * DT, 0.0, 1.0) }
 
-    let top: f32 = if c.offtrack { GRASS_TOP } else if c.boosting { BOOST_TOP } else { TOP }
+    let top: f32 = (if c.offtrack { GRASS_TOP } else if c.boosting { BOOST_TOP } else { TOP }) * c.top
     let throttle = limit(inp.throttle, 0.0, 1.0)
     if fwd < top {
         let ratio = limit(fwd / top, 0.0, 1.0)
-        fwd += ACCEL * throttle * (1.0 - ratio * ratio * 0.9) * DT
+        fwd += ACCEL * c.power * throttle * (1.0 - ratio * ratio * 0.9) * DT
     } else {
         fwd -= (if c.offtrack { 30.0 } else { 12.0 }) * DT
     }
     if c.boosting && fwd < BOOST_TOP { fwd += 20.0 * DT }
     if inp.brake > 0.0 {
-        if fwd > -12.0 { fwd -= (if fwd > 0.0 { BRAKE } else { 10.0 }) * inp.brake * DT }
+        if fwd > -12.0 { fwd -= (if fwd > 0.0 { BRAKE * c.grip } else { 10.0 }) * inp.brake * DT }
     } else if throttle == 0.0 {
         fwd -= limit(fwd, -7.0 * DT, 7.0 * DT)
     }
 
     // lateral grip; part of the scrubbed slide is returned as forward speed so drifting stays fast
-    let grip: f32 = (if c.drifting { DRIFT_GRIP } else { GRIP }) * grip_scale
+    let grip: f32 = (if c.drifting { DRIFT_GRIP } else { GRIP }) * grip_scale * c.grip
     let removed = side * limit(grip * DT, 0.0, 1.0)
     side -= removed
     if fwd > 0.0 && fwd < top { fwd += (if removed > 0.0 { removed } else { 0.0 - removed }) * 0.6 }
@@ -70,7 +70,7 @@ pub fn step_car(mut c: Car, inp: Input, t: Track, grip_scale: f32) {
     let roll = limit(fwd / 11.0, -1.0, 1.0)
     let damp = 1.0 - 0.3 * limit(speed / TOP, 0.0, 1.0)
     let turn: f32 = if c.drifting { DRIFT_TURN } else { TURN }
-    c.heading += c.steer * turn * roll * damp * DT
+    c.heading += c.steer * turn * (0.3 + 0.7 * c.grip) * roll * damp * DT
     if c.heading > 3.1415927 { c.heading -= 6.2831855 }
     if c.heading < -3.1415927 { c.heading += 6.2831855 }
 

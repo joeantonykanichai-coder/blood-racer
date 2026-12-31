@@ -2,18 +2,19 @@ namespace racer
 
 // Browser ABI. Handle 0 = failure.
 @export("racer_new")
-pub fn racer_new(track: u32, laps: u32, skill: u32) -> u64 {
-    match std.hot.try_box_new(new_game(track, laps, skill)) {
+pub fn racer_new(track: u32, laps: u32, skill: u32, tyre: u32, wing: u32, powerups: u32) -> u64 {
+    match std.hot.try_box_new(setup_game(track, laps, skill, tyre, wing, powerups != 0)) {
         .Ok(h) => h,
         .Err(_) => 0,
     }
 }
 
-// flags: 1 = drift, 2 = boost, 4 = use item, 8 = hop. Runs `steps` fixed 1/120 s ticks.
+// flags: 1 drift, 2 boost, 4 use item, 8 hop, 16 DRS, bits 5-6 engine mode, bits 7-8 pit compound. Runs `steps` fixed 1/120 s ticks.
 @export("racer_step")
 pub fn racer_step(h: u64, throttle: f32, brake: f32, steer: f32, flags: u32, steps: u32) -> u32 {
     let inp = Input { throttle: throttle, brake: brake, steer: steer, drift: flags & 1 != 0, boost: flags & 2 != 0,
-        use_item: flags & 4 != 0, hop: flags & 8 != 0 }
+        use_item: flags & 4 != 0, hop: flags & 8 != 0,
+        drs: flags & 16 != 0, engine: (flags >> 5) & 3, pit_tyre: (flags >> 7) & 3 }
     let r = std.hot.try_with_box_mut<Game, u32>(h) { g =>
         for _ in 0..steps { tick(mut g, inp) }
         1

@@ -14,8 +14,8 @@ pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Inp
     let c = cars[me]
     let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
     let k: f32 = me.to_f64().to_f32()
-    let top: f32 = if skill == 0 { 36.0 } else if skill == 1 { 42.0 } else { 46.0 }
-    let grip: f32 = if skill == 0 { 24.0 } else if skill == 1 { 33.0 } else { 44.0 }
+    let top: f32 = (if skill == 0 { 36.0 } else if skill == 1 { 42.0 } else { 46.0 }) * c.top
+    let grip: f32 = (if skill == 0 { 24.0 } else if skill == 1 { 33.0 } else { 44.0 }) * c.grip * c.grip
     top += (k - 3.0) * 0.7
 
     // own racing line, then step around any car just ahead
@@ -34,6 +34,9 @@ pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Inp
     let room = t.half_width - 2.0
     if lane > room { lane = room }
     if lane < 0.0 - room { lane = 0.0 - room }
+    // worn or damaged: dive into the pit lane
+    let pitting = (c.wear > 0.62 || c.damage > 0.6) && !c.served && (c.along > t.length - 170.0 || c.along < 20.0)
+    if pitting { lane = 0.0 - t.half_width }
 
     let (target, _) = pose_at(t, c.along + 9.0 + speed * 0.32, lane)
     let diff = wrap_angle((target.y - c.y).atan2(target.x - c.x) - c.heading)
@@ -58,6 +61,7 @@ pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Inp
     if lead < -50.0 { allowed *= 1.06 }
     if lead > 60.0 { allowed *= if skill == 2 { 0.97 } else { 0.92 } }
 
+    if pitting && allowed > 20.0 { allowed = 20.0 }
     let steer = diff * 2.6
     if steer > 1.0 { steer = 1.0 }
     if steer < -1.0 { steer = -1.0 }
@@ -66,5 +70,7 @@ pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Inp
     let brake: f32 = if speed > allowed + 3.0 { 1.0 } else { 0.0 }
     let throttle: f32 = if speed < allowed || speed < 8.0 { 1.0 } else { 0.0 }
     Input { throttle: throttle, brake: brake, steer: steer, drift: skill > 0 && sharp && speed > 18.0,
-        boost: skill > 0 && straight && c.boost > (if skill == 2 { 0.1 } else { 0.5 }) && time > 2.0, use_item: false, hop: false }
+        boost: skill > 0 && straight && c.boost > (if skill == 2 { 0.1 } else { 0.5 }) && time > 2.0, use_item: false, hop: false,
+        drs: c.drs_ready, engine: if c.temp < 0.65 && c.fuel > 0.25 { 2 } else { 1 },
+        pit_tyre: if me % 2 == 0 { MEDIUM } else { HARD } }
 }
