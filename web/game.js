@@ -185,18 +185,53 @@ function draw(m, x = 0, z = 0, cos = 1, sin = 0) {
   gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(aC, 3, gl.FLOAT, false, 24, 12);
   gl.drawArrays(gl.TRIANGLES, 0, m.n);
 }
-const cars = COLORS.map(col => {
-  const a = [];
-  prism(a, -2, 2.1, .35, .95, -1.05, 1.05, col, col, '#22262c');
-  prism(a, -1, .6, .95, 1.5, -.8, .8, col, '#1b2430', '#1b2430');
-  prism(a, -2.2, -1.75, 1.25, 1.4, -1.1, 1.1, '#111111', '#111111', '#111111');
-  prism(a, -2.05, -1.98, .55, .8, -.95, -.55, '#ff2a1a', '#ff2a1a', '#ff2a1a');
-  prism(a, -2.05, -1.98, .55, .8, .55, .95, '#ff2a1a', '#ff2a1a', '#ff2a1a');
-  for (const x of [-1.35, 1.35]) for (const z of [-1.15, 1.15])
-    prism(a, x-.45, x+.45, 0, .8, z-.22, z+.22, '#181818', '#101010', '#262626');
-  return mesh(a);
-});
+// CC0 models from models.js: int16 position (x500) and rgb per vertex, unpacked once
+const models = {};
+for (const [name, b64] of Object.entries(window.MODELS)) {
+  const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0)), d = new DataView(b.buffer), a = new Float32Array(b.length/9*6);
+  for (let o = 0, i = 0; o < b.length; o += 9, i += 6) {
+    for (let k = 0; k < 3; k++) { a[i+k] = d.getInt16(o+2*k, true)/500; a[i+3+k] = b[o+6+k]/255; }
+  }
+  models[name] = a;
+}
+const cars = [0,1,2,3,4,5].map(i => mesh(models['car'+i]));
+// copy a model into the static world; (dx,dz) is where its +x axis points
+function put(a, name, x, z, dx = 1, dz = 0, sx = 1, sy = 1, sz = 1, y = 0) {
+  const m = models[name];
+  for (let i = 0; i < m.length; i += 6) {
+    const px = m[i]*sx, pz = m[i+2]*sz;
+    a.push(x + px*dx - pz*dz, y + m[i+1]*sy, z + px*dz + pz*dx, m[i+3], m[i+4], m[i+5]);
+  }
+}
 const flame = (() => { const a = []; quad(a, [-2,.45,-.6], [-4.4,.65,0], [-2,.85,.6], [-2,.65,0], '#ff7a18'); return mesh(a); })();
+
+function scenery(a, nrm) {
+  const P = track.pts, n = P.length, wall = track.wall, used = [];
+  // true when a circle of radius r stays off every part of the road and off earlier props
+  const free = (x, z, r) => P.every(p => Math.hypot(p[0]-x, p[1]-z) > wall + r) && used.every(u => Math.hypot(u[0]-x, u[1]-z) > u[2] + r);
+  const place = (name, i, side, off, r, yaw) => {
+    const x = P[i][0] + nrm[i][0]*side*off, z = P[i][1] + nrm[i][1]*side*off;
+    if (!free(x, z, r)) return;
+    used.push([x, z, r]);
+    const [dx, dz] = yaw === undefined ? [-nrm[i][1]*side, nrm[i][0]*side] : [Math.cos(yaw), Math.sin(yaw)];
+    put(a, name, x, z, dx, dz);
+  };
+  // spectator areas along the start straight and at a few points round the lap
+  for (const [name, at] of [['paddock',3], ['paddock',n-7], ['paddock',10], ['grove',Math.floor(n*.3)], ['paddock',Math.floor(n*.5)], ['grove',Math.floor(n*.75)]])
+    for (const side of [-1, 1]) place(name, at % n, side, wall + 7.5, 6.5);
+  for (let i = 0; i < n; i++) {
+    const p = P[i], q = P[(i+4)%n], r = P[(i+n-4)%n];
+    const bend = Math.atan2((p[0]-r[0])*(q[1]-p[1]) - (p[1]-r[1])*(q[0]-p[0]), (p[0]-r[0])*(q[0]-p[0]) + (p[1]-r[1])*(q[1]-p[1]));
+    // barrels mark the outside of sharp bends
+    if (Math.abs(bend) > .6 && i%2 === 0) place('barrel', i, bend > 0 ? -1 : 1, wall + 1.2, .6);
+  }
+  for (let i = 0; i < n; i += 3) for (const side of [-1, 1]) {
+    const k = (i*31 + (side+1)*17) % 97;
+    place(['pine','oak','fat','pine'][k%4], i, side, wall + 5 + k%14, 2, k);
+    if (k%3 === 0) place(k%2 ? 'bush' : 'rock', (i+1)%n, side, wall + 2.4, 1.2, k);
+    if (k%19 === 0) place('tent', (i+2)%n, side, wall + 4, 2);
+  }
+}
 
 let world = null, worldFor = null;
 function buildWorld() {
@@ -216,18 +251,14 @@ function buildWorld() {
     for (const s of [-1, 1]) {
       strip(i, s*half, s*(half+1), .02, i%2 ? '#e9e9e9' : '#d8432f');
       strip(i, s*(half+1), s*wall, 0, i%6 < 3 ? '#4d8a42' : '#47823d');
-      quad(a, at(i,s*wall,0), at(i+1,s*wall,0), at(i+1,s*wall,1.3), at(i,s*wall,1.3), i%4 < 2 ? '#d9d5c6' : '#9aa0a8');
+      quad(a, at(i,s*wall,0), at(i+1,s*wall,0), at(i+1,s*wall,.4), at(i,s*wall,.4), i%4 < 2 ? '#d9d5c6' : '#d8432f');
+      const p0 = at(i,s*wall,0), p1 = at(i+1,s*wall,0), ex = p1[0]-p0[0], ez = p1[2]-p0[2], el = Math.hypot(ex, ez);
+      // the fence's length runs along its local z, so local x points across it
+      if (el > .5) put(a, 'fence', (p0[0]+p1[0])/2, (p0[2]+p1[2])/2, ez/el, -ex/el, 1, 1, el/3.48, .2);
     }
     if (i%3 === 0) strip(i, -.18, .18, .03, '#c9ccd2');
-    if (i%7 === 0) for (const s of [-1, 1]) {
-      const [x,, z] = at(i, s*(wall + 6 + (i*13)%9), 0);
-      // skip trees that would land on another part of the road
-      if (P.some(p => Math.hypot(p[0]-x, p[1]-z) < wall + 3)) continue;
-      const h = 4 + (i*7)%5;
-      prism(a, x-.4, x+.4, 0, 2, z-.4, z+.4, '#5a3d24', '#5a3d24', '#4a321d');
-      prism(a, x-2, x+2, 2, h, z-2, z+2, '#3f8a3a', '#2f6b2c', '#28592a');
-    }
   }
+  scenery(a, nrm);
   const dx = P[1][0]-P[0][0], dy = P[1][1]-P[0][1], l = Math.hypot(dx, dy), f = [dx/l, dy/l], r = [-f[1], f[0]];
   const sp = (s, o, y) => [P[0][0] + f[0]*s + r[0]*o, y, P[0][1] + f[1]*s + r[1]*o];
   const cell = half*2/10;
@@ -235,11 +266,7 @@ function buildWorld() {
     const o = -half + i*cell, s0 = (j-1)*cell;
     quad(a, sp(s0,o,.04), sp(s0+cell,o,.04), sp(s0+cell,o+cell,.04), sp(s0,o+cell,.04), (i+j)%2 ? '#ffffff' : '#111111');
   }
-  for (const o of [-wall, wall]) { const [x,, z] = sp(0, o, 0); prism(a, x-.4, x+.4, 0, 7, z-.4, z+.4, '#333333', '#333333', '#222222'); }
-  for (let i = 0; i < 16; i++) {
-    const o = -wall + i*wall/8;
-    quad(a, sp(0,o,5.6), sp(0,o+wall/8,5.6), sp(0,o+wall/8,7), sp(0,o,7), i%2 ? '#d8432f' : '#ffffff');
-  }
+  put(a, 'gate', P[0][0], P[0][1], f[0], f[1], 1, 1, (wall+.8)/7);
   for (const p of track.pads) {
     for (let k = 0; k < 12; k++) {
       const t0 = k*Math.PI/6, t1 = (k+1)*Math.PI/6;
