@@ -1,0 +1,46 @@
+namespace racer
+
+fn open_track() -> Track {
+    let t = load_track(2)
+    Track { points: t.points.clone(), half_width: 5000.0, wall: 10000.0, pads: [], length: t.length }
+}
+
+fn parked() -> Car {
+    let g = new_game(0, 1, 0)
+    g.cars[0]
+}
+
+test "handling numbers" {
+    let t = open_track()
+    let c = parked()
+    let go = Input { throttle: 1.0, brake: 0.0, steer: 0.0, drift: false, boost: false }
+    for i in 0..360 { step_car(mut c, go, t, 1.0) }
+    let v3 = (c.vx * c.vx + c.vy * c.vy).sqrt()
+    dbg(v3)
+    assert v3 > 36.0
+    assert v3 < 46.0
+    for drift in 0..2 {
+        let d = c
+        let h0 = d.heading
+        let turn = Input { throttle: 1.0, brake: 0.0, steer: 1.0, drift: drift == 1, boost: false }
+        for i in 0..90 { step_car(mut d, turn, t, 1.0) }
+        let v = (d.vx * d.vx + d.vy * d.vy).sqrt()
+        let turned = d.vy.atan2(d.vx) - c.vy.atan2(c.vx)
+        dbg(v)
+        dbg(turned)
+        dbg(d.heading - h0)
+    }
+}
+
+test "walls keep the car in" {
+    let t = load_track(1)
+    let g = new_game(1, 1, 0)
+    let c = g.cars[0]
+    let inp = Input { throttle: 1.0, brake: 0.0, steer: 0.4, drift: false, boost: false }
+    for i in 0..3600 {
+        step_car(mut c, inp, t, 1.0)
+        let l = locate(t, c.x, c.y, c.seg)
+        assert l.lateral < t.wall + 0.5
+        assert l.lateral > 0.0 - t.wall - 0.5
+    }
+}

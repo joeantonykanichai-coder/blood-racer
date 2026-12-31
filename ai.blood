@@ -1,0 +1,70 @@
+namespace racer
+
+fn wrap_angle(a: f32) -> f32 {
+    a.sin().atan2(a.cos())
+}
+
+fn progress(c: Car, length: f32) -> f32 {
+    let done: u32 = if c.checkpoint == 0 { 0 } else { (c.checkpoint - 1) / 4 }
+    if c.checkpoint == 0 { c.along - length } else { done.to_f64().to_f32() * length + c.along }
+}
+
+// skill 0 easy, 1 medium, 2 hard
+pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Input {
+    let c = cars[me]
+    let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
+    let k: f32 = me.to_f64().to_f32()
+    let top: f32 = if skill == 0 { 36.0 } else if skill == 1 { 42.0 } else { 46.0 }
+    let grip: f32 = if skill == 0 { 24.0 } else if skill == 1 { 33.0 } else { 44.0 }
+    top += (k - 3.0) * 0.7
+
+    // own racing line, then step around any car just ahead
+    let lane: f32 = (k - 3.0) * 0.17 * t.half_width
+    let fx = c.heading.cos()
+    let fy = c.heading.sin()
+    for i in 0..cars.len() {
+        if i == me { continue }
+        let o = cars[i]
+        let ahead = (o.x - c.x) * fx + (o.y - c.y) * fy
+        let right = (o.y - c.y) * fx - (o.x - c.x) * fy
+        if ahead > 0.0 && ahead < 14.0 && right < 3.5 && right > -3.5 {
+            lane += if right > 0.0 { -4.0 } else { 4.0 }
+        }
+    }
+    let room = t.half_width - 2.0
+    if lane > room { lane = room }
+    if lane < 0.0 - room { lane = 0.0 - room }
+
+    let (target, _) = pose_at(t, c.along + 9.0 + speed * 0.32, lane)
+    let diff = wrap_angle((target.y - c.y).atan2(target.x - c.x) - c.heading)
+
+    // brake early enough for the tightest bend in view
+    let allowed: f32 = top
+    let (_, prev) = pose_at(t, c.along, 0.0)
+    for j in 1..9 {
+        let gap: f32 = j.to_f64().to_f32() * 12.0
+        let (_, h) = pose_at(t, c.along + gap, 0.0)
+        let bend = wrap_angle(h - prev)
+        if bend < 0.0 { bend = 0.0 - bend }
+        prev = h
+        if bend < 0.02 { continue }
+        let corner = grip * 12.0 / bend
+        let v = (corner + 2.0 * 22.0 * (gap - 12.0)).sqrt()
+        if v < allowed { allowed = v }
+    }
+
+    // mild rubber band around the player
+    let lead = progress(c, t.length) - progress(cars[0], t.length)
+    if lead < -50.0 { allowed *= 1.06 }
+    if lead > 60.0 { allowed *= if skill == 2 { 0.97 } else { 0.92 } }
+
+    let steer = diff * 2.6
+    if steer > 1.0 { steer = 1.0 }
+    if steer < -1.0 { steer = -1.0 }
+    let sharp = diff > 0.35 || diff < -0.35
+    let straight = diff < 0.12 && diff > -0.12 && allowed > top - 2.0
+    let brake: f32 = if speed > allowed + 3.0 { 1.0 } else { 0.0 }
+    let throttle: f32 = if speed < allowed || speed < 8.0 { 1.0 } else { 0.0 }
+    Input { throttle: throttle, brake: brake, steer: steer, drift: skill > 0 && sharp && speed > 18.0,
+        boost: skill > 0 && straight && c.boost > (if skill == 2 { 0.1 } else { 0.5 }) && time > 2.0 }
+}

@@ -1,0 +1,66 @@
+namespace racer
+
+// Browser ABI. Handle 0 = failure.
+@export("racer_new")
+pub fn racer_new(track: u32, laps: u32, skill: u32) -> u64 {
+    match std.hot.try_box_new(new_game(track, laps, skill)) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+// flags: 1 = drift, 2 = boost. Runs `steps` fixed 1/120 s ticks.
+@export("racer_step")
+pub fn racer_step(h: u64, throttle: f32, brake: f32, steer: f32, flags: u32, steps: u32) -> u32 {
+    let inp = Input { throttle: throttle, brake: brake, steer: steer, drift: flags & 1 != 0, boost: flags & 2 != 0 }
+    let r = std.hot.try_with_box_mut<Game, u32>(h) { g =>
+        for _ in 0..steps { tick(mut g, inp) }
+        1
+    }
+    r ?? 0
+}
+
+@export("racer_snapshot")
+pub fn racer_snapshot(h: u64, mut out: [f32]) -> u32 {
+    // the borrow callback cannot write caller memory, so build the frame locally and copy it out
+    let r = std.hot.try_with_box_mut<Game, Vec<f32>>(h) { g =>
+        let buf: Vec<f32> = Vec.filled(SNAP_HEADER + SNAP_STRIDE * CAR_COUNT, 0.0)
+        write_snapshot(g, mut buf.items.slice_mut(0, buf.len()))
+        buf
+    }
+    if r is .Some(buf) {
+        if out.len() < buf.len() { return 0 }
+        for i in 0..buf.len() { out[i] = buf[i] }
+        return buf.len().to_u32()
+    }
+    0
+}
+
+// [n, half_width, wall, npads, length, 0,0,0, n*(x,y), npads*(x,y)]
+@export("racer_track")
+pub fn racer_track(id: u32, mut out: [f32]) -> u32 {
+    let t = load_track(id % TRACK_COUNT)
+    let n = t.points.len()
+    let m = t.pads.len()
+    let need = 8 + 2 * (n + m)
+    if out.len() < need { return 0 }
+    out[0] = n.to_f64().to_f32()
+    out[1] = t.half_width
+    out[2] = t.wall
+    out[3] = m.to_f64().to_f32()
+    out[4] = t.length
+    for i in 0..n {
+        out[8 + 2 * i] = t.points[i].x
+        out[9 + 2 * i] = t.points[i].y
+    }
+    for i in 0..m {
+        out[8 + 2 * n + 2 * i] = t.pads[i].x
+        out[9 + 2 * n + 2 * i] = t.pads[i].y
+    }
+    need.to_u32()
+}
+
+@export("racer_free")
+pub fn racer_free(h: u64) {
+    std.hot.box_drop<Game>(h)
+}

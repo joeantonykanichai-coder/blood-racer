@@ -1,0 +1,5 @@
+Package {
+    name: "racer"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["racer_new", "racer_step", "racer_snapshot", "racer_track", "racer_free"] }
+}

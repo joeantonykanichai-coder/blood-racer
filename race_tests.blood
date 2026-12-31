@@ -1,0 +1,53 @@
+namespace racer
+
+test "tracks have sane length and no overlapping road" {
+    for id in 0..TRACK_COUNT {
+        let t = load_track(id)
+        let n = t.points.len()
+        let worst: f32 = 100000.0
+        let tight: f32 = 100000.0
+        for i in 0..n {
+            let (_, h0) = pose_at(t, t.length * i.to_f64().to_f32() / n.to_f64().to_f32() + 1.0, 0.0)
+            let (_, h1) = pose_at(t, t.length * i.to_f64().to_f32() / n.to_f64().to_f32() + 9.0, 0.0)
+            let bend = (h1 - h0).sin().atan2((h1 - h0).cos())
+            if bend < 0.0 { bend = 0.0 - bend }
+            if bend > 0.001 && 8.0 / bend < tight { tight = 8.0 / bend }
+            for j in 0..n {
+                let gap = if i > j { i - j } else { j - i }
+                let along = if gap > n / 2 { n - gap } else { gap }
+                if along < 20 { continue }
+                let dx = t.points[i].x - t.points[j].x
+                let dy = t.points[i].y - t.points[j].y
+                let d = (dx * dx + dy * dy).sqrt()
+                if d < worst { worst = d }
+            }
+        }
+        dbg(id)
+        dbg(t.length)
+        dbg(worst)
+        dbg(tight)
+    }
+}
+
+test "AI field finishes three laps everywhere" {
+    for id in 0..TRACK_COUNT {
+        for skill in 0..3 {
+            let level: u32 = skill.to_u32()
+            let g = new_game(id, 3, level)
+            let ticks: u64 = 0
+            while g.finished < 6 && ticks < 120 * 240 {
+                let inp = ai_input(g.cars, 0, g.track, level, g.time)
+                tick(mut g, inp)
+                ticks += 1
+            }
+            dbg(id)
+            dbg(skill)
+            dbg(g.finished)
+            assert g.finished == 6
+            for i in 0..g.cars.len() {
+                dbg(g.cars[i].finish_time)
+                dbg(g.cars[i].best_lap)
+            }
+        }
+    }
+}

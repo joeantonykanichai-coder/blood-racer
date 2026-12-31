@@ -1,0 +1,62 @@
+namespace racer
+
+// Units: metres, seconds, radians. x right, y DOWN (canvas). heading 0 = +x, positive = clockwise on screen.
+pub const DT: f32 = 0.008333333
+pub const CAR_COUNT: u64 = 6
+pub const CAR_RADIUS: f32 = 1.6
+
+@derive(Copy)
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+pub struct Track {
+    pub points: Vec<Point>    // closed centreline, evenly spaced about 4 m; index 0 = start/finish line
+    pub half_width: f32       // asphalt half width
+    pub wall: f32             // distance from centreline to solid wall (> half_width); between = grass
+    pub pads: Vec<Point>      // boost pads on the road, radius 3 m
+    pub length: f32           // total centreline length
+}
+
+@derive(Copy)
+pub struct Loc {
+    pub seg: u64        // segment index from points[seg] to points[seg+1 wrapped]
+    pub along: f32      // distance along lap from start line, 0..length
+    pub lateral: f32    // signed offset, positive = right of travel direction
+    pub cx: f32         // closest centreline point
+    pub cy: f32
+    pub tangent: f32    // travel heading at that point
+}
+
+@derive(Copy)
+pub struct Input {
+    pub throttle: f32   // 0..1
+    pub brake: f32      // 0..1 (reverses when stopped)
+    pub steer: f32      // -1 left .. 1 right
+    pub drift: bool
+    pub boost: bool
+}
+
+@derive(Copy)
+pub struct Car {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub heading: f32
+    pub steer: f32        // smoothed steering -1..1
+    pub boost: f32        // meter 0..1, filled by drifting and pads
+    pub boosting: bool
+    pub drifting: bool
+    pub drift_time: f32   // current drift duration, for scoring a release kick
+    pub offtrack: bool
+    pub seg: u64          // hint for locate
+    pub along: f32
+    pub lap: u32          // completed laps (game.blood owns the following fields)
+    pub checkpoint: u32
+    pub lap_time: f32
+    pub best_lap: f32     // 0 = none
+    pub finish_time: f32  // 0 = still racing
+    pub place: u32
+}

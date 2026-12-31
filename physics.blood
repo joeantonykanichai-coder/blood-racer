@@ -1,0 +1,153 @@
+namespace racer
+
+const TOP: f32 = 45.0
+const BOOST_TOP: f32 = 61.0
+const GRASS_TOP: f32 = 24.0
+const ACCEL: f32 = 21.0
+const BRAKE: f32 = 36.0
+const TURN: f32 = 2.7
+const DRIFT_TURN: f32 = 3.9
+const GRIP: f32 = 9.0
+const DRIFT_GRIP: f32 = 4.8
+
+fn limit(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn step_car(mut c: Car, inp: Input, t: Track, grip_scale: f32) {
+    let fx = c.heading.cos()
+    let fy = c.heading.sin()
+    let fwd = c.vx * fx + c.vy * fy
+    let side = c.vy * fx - c.vx * fy
+    let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
+
+    c.steer += limit(limit(inp.steer, -1.0, 1.0) - c.steer, -9.0 * DT, 9.0 * DT)
+
+    let was = c.drifting
+    c.drifting = inp.drift && fwd > 12.0 && (c.steer > 0.15 || c.steer < -0.15 || was)
+    if c.drifting {
+        c.drift_time += DT
+        c.boost = limit(c.boost + 0.24 * DT, 0.0, 1.0)
+    } else {
+        if was && c.drift_time > 0.7 { fwd += limit(c.drift_time, 0.0, 2.0) * 3.5 }
+        c.drift_time = 0.0
+    }
+
+    c.boosting = inp.boost && c.boost > 0.0
+    if c.boosting { c.boost = limit(c.boost - 0.38 * DT, 0.0, 1.0) }
+
+    let top: f32 = if c.offtrack { GRASS_TOP } else if c.boosting { BOOST_TOP } else { TOP }
+    let throttle = limit(inp.throttle, 0.0, 1.0)
+    if fwd < top {
+        let ratio = limit(fwd / top, 0.0, 1.0)
+        fwd += ACCEL * throttle * (1.0 - ratio * ratio * 0.9) * DT
+    } else {
+        fwd -= (if c.offtrack { 30.0 } else { 12.0 }) * DT
+    }
+    if c.boosting && fwd < BOOST_TOP { fwd += 20.0 * DT }
+    if inp.brake > 0.0 {
+        if fwd > -12.0 { fwd -= (if fwd > 0.0 { BRAKE } else { 10.0 }) * inp.brake * DT }
+    } else if throttle == 0.0 {
+        fwd -= limit(fwd, -7.0 * DT, 7.0 * DT)
+    }
+
+    // lateral grip; part of the scrubbed slide is returned as forward speed so drifting stays fast
+    let grip: f32 = (if c.drifting { DRIFT_GRIP } else { GRIP }) * grip_scale
+    let removed = side * limit(grip * DT, 0.0, 1.0)
+    side -= removed
+    if fwd > 0.0 && fwd < top { fwd += (if removed > 0.0 { removed } else { 0.0 - removed }) * 0.6 }
+
+    c.vx = fx * fwd - fy * side
+    c.vy = fy * fwd + fx * side
+    // sliding must never be a way to beat top speed
+    let now = (c.vx * c.vx + c.vy * c.vy).sqrt()
+    let cap: f32 = if speed > top { speed } else { top }
+    if c.drifting && now > cap {
+        c.vx *= cap / now
+        c.vy *= cap / now
+    }
+
+    let roll = limit(fwd / 11.0, -1.0, 1.0)
+    let damp = 1.0 - 0.3 * limit(speed / TOP, 0.0, 1.0)
+    let turn: f32 = if c.drifting { DRIFT_TURN } else { TURN }
+    c.heading += c.steer * turn * roll * damp * DT
+    if c.heading > 3.1415927 { c.heading -= 6.2831855 }
+    if c.heading < -3.1415927 { c.heading += 6.2831855 }
+
+    c.x += c.vx * DT
+    c.y += c.vy * DT
+
+    let l = locate(t, c.x, c.y, c.seg)
+    let edge = t.wall - CAR_RADIUS
+    let lat = l.lateral
+    if lat > edge || lat < -edge {
+        let sign: f32 = if lat > 0.0 { 1.0 } else { -1.0 }
+        let nx = 0.0 - l.tangent.sin() * sign
+        let ny = l.tangent.cos() * sign
+        c.x -= nx * ((if lat > 0.0 { lat } else { 0.0 - lat }) - edge)
+        c.y -= ny * ((if lat > 0.0 { lat } else { 0.0 - lat }) - edge)
+        let out = c.vx * nx + c.vy * ny
+        if out > 0.0 {
+            c.vx -= nx * out * 1.15
+            c.vy -= ny * out * 1.15
+            c.vx *= 1.0 - limit(out * 0.004, 0.0, 0.15)
+            c.vy *= 1.0 - limit(out * 0.004, 0.0, 0.15)
+        }
+        // turn the nose back along the road so a wall hit never pins the car
+        let diff = l.tangent - c.heading
+        let s = diff.sin()
+        if diff.cos() > -0.5 { c.heading += s * 5.0 * DT }
+    }
+    c.offtrack = lat > t.half_width || lat < 0.0 - t.half_width
+
+    for i in 0..t.pads.len() {
+        let p = t.pads[i]
+        let dx = c.x - p.x
+        let dy = c.y - p.y
+        if dx * dx + dy * dy < 20.0 {
+            c.boost = limit(c.boost + 1.6 * DT, 0.0, 1.0)
+            let v = (c.vx * c.vx + c.vy * c.vy).sqrt()
+            if v > 5.0 && v < 54.0 {
+                c.vx *= 54.0 / v
+                c.vy *= 54.0 / v
+            }
+        }
+    }
+    c.seg = l.seg
+    c.along = l.along
+}
+
+pub fn collide(mut cars: Vec<Car>) {
+    let n = cars.len()
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let a = cars[i]
+            let b = cars[j]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let d2 = dx * dx + dy * dy
+            let reach = CAR_RADIUS * 2.0
+            if d2 >= reach * reach || d2 < 0.0001 { continue }
+            let d = d2.sqrt()
+            let nx = dx / d
+            let ny = dy / d
+            let push = (reach - d) * 0.5
+            let na = a
+            let nb = b
+            na.x -= nx * push
+            na.y -= ny * push
+            nb.x += nx * push
+            nb.y += ny * push
+            let closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+            if closing < 0.0 {
+                let k = closing * 0.75
+                na.vx += nx * k
+                na.vy += ny * k
+                nb.vx -= nx * k
+                nb.vy -= ny * k
+            }
+            cars[i] = na
+            cars[j] = nb
+        }
+    }
+}

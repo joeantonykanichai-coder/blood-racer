@@ -1,0 +1,187 @@
+namespace racer
+
+pub const TRACK_COUNT: u32 = 3
+const SPACING: f32 = 4.0
+
+fn pt(x: f32, y: f32) -> Point { Point { x: x, y: y } }
+
+// Control points in driving order; the first three sit on the start straight.
+fn controls(id: u32) -> Vec<Point> {
+    let c: Vec<Point> = []
+    if id == 0 {
+        // flowing
+        c.push(pt(0.0, 0.0))
+        c.push(pt(80.0, 0.0))
+        c.push(pt(160.0, 10.0))
+        c.push(pt(205.0, 70.0))
+        c.push(pt(175.0, 140.0))
+        c.push(pt(90.0, 145.0))
+        c.push(pt(30.0, 195.0))
+        c.push(pt(-65.0, 185.0))
+        c.push(pt(-125.0, 110.0))
+        c.push(pt(-110.0, 30.0))
+        c.push(pt(-60.0, 2.0))
+    } else if id == 1 {
+        // technical: hairpins and a chicane
+        c.push(pt(0.0, 0.0))
+        c.push(pt(70.0, 0.0))
+        c.push(pt(140.0, 0.0))
+        c.push(pt(180.0, 30.0))
+        c.push(pt(165.0, 72.0))
+        c.push(pt(110.0, 75.0))
+        c.push(pt(70.0, 100.0))
+        c.push(pt(90.0, 140.0))
+        c.push(pt(170.0, 140.0))
+        c.push(pt(205.0, 175.0))
+        c.push(pt(170.0, 215.0))
+        c.push(pt(80.0, 205.0))
+        c.push(pt(40.0, 225.0))
+        c.push(pt(-10.0, 200.0))
+        c.push(pt(-60.0, 220.0))
+        c.push(pt(-105.0, 180.0))
+        c.push(pt(-60.0, 130.0))
+        c.push(pt(-40.0, 85.0))
+        c.push(pt(-95.0, 55.0))
+        c.push(pt(-90.0, 12.0))
+    } else {
+        // fast: long straights and sweepers
+        c.push(pt(0.0, 0.0))
+        c.push(pt(130.0, 0.0))
+        c.push(pt(260.0, 0.0))
+        c.push(pt(340.0, 45.0))
+        c.push(pt(340.0, 135.0))
+        c.push(pt(270.0, 190.0))
+        c.push(pt(150.0, 165.0))
+        c.push(pt(40.0, 205.0))
+        c.push(pt(-80.0, 195.0))
+        c.push(pt(-140.0, 110.0))
+        c.push(pt(-110.0, 20.0))
+    }
+    c
+}
+
+fn spline(a: f32, b: f32, c: f32, d: f32, u: f32) -> f32 {
+    0.5 * (2.0 * b + (c - a) * u + (2.0 * a - 5.0 * b + 4.0 * c - d) * u * u + (3.0 * b - a - 3.0 * c + d) * u * u * u)
+}
+
+fn dist(a: Point, b: Point) -> f32 {
+    ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
+}
+
+pub fn load_track(id: u32) -> Track {
+    let c = controls(id)
+    let n = c.len()
+    let dense: Vec<Point> = []
+    for i in 0..n {
+        let p0 = c[(i + n - 1) % n]
+        let p1 = c[i]
+        let p2 = c[(i + 1) % n]
+        let p3 = c[(i + 2) % n]
+        for k in 0..40 {
+            let u: f32 = k.to_f64().to_f32() / 40.0
+            dense.push(pt(spline(p0.x, p1.x, p2.x, p3.x, u), spline(p0.y, p1.y, p2.y, p3.y, u)))
+        }
+    }
+    let m = dense.len()
+    let total: f32 = 0.0
+    for i in 0..m { total += dist(dense[i], dense[(i + 1) % m]) }
+    let want: u64 = 0
+    let acc: f32 = 0.0
+    while acc < total {
+        want += 1
+        acc += SPACING
+    }
+    let step: f32 = total / want.to_f64().to_f32()
+    let pts: Vec<Point> = []
+    let walked: f32 = 0.0
+    let next: f32 = 0.0
+    for i in 0..m {
+        let a = dense[i]
+        let b = dense[(i + 1) % m]
+        let d = dist(a, b)
+        while next <= walked + d && pts.len() < want {
+            let u: f32 = if d > 0.0 { (next - walked) / d } else { 0.0 }
+            pts.push(pt(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u))
+            next += step
+        }
+        walked += d
+    }
+    let pads: Vec<Point> = []
+    let count = pts.len()
+    for k in 0..5 {
+        pads.push(pts[(count * (2 * k + 1)) / 10])
+    }
+    let half: f32 = if id == 1 { 7.5 } else { 9.0 }
+    let length: f32 = step * count.to_f64().to_f32()
+    Track { points: move pts, half_width: half, wall: half + 4.5, pads: move pads, length: length }
+}
+
+// squared distance from (x,y) to segment i, and the parameter of the closest point
+fn project(t: Track, x: f32, y: f32, i: u64) -> (f32, f32) {
+    let a = t.points[i]
+    let b = t.points[(i + 1) % t.points.len()]
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    let u: f32 = if len2 > 0.0 { ((x - a.x) * dx + (y - a.y) * dy) / len2 } else { 0.0 }
+    if u < 0.0 { u = 0.0 }
+    if u > 1.0 { u = 1.0 }
+    let ex = x - a.x - dx * u
+    let ey = y - a.y - dy * u
+    (ex * ex + ey * ey, u)
+}
+
+pub fn locate(t: Track, x: f32, y: f32, hint: u64) -> Loc {
+    let n = t.points.len()
+    let best: u64 = hint % n
+    let (bd, bu) = project(t, x, y, best)
+    for k in 0..17 {
+        let i = (hint + n + k - 8) % n
+        let (d, u) = project(t, x, y, i)
+        if d < bd {
+            bd = d
+            bu = u
+            best = i
+        }
+    }
+    let far = t.wall + 6.0
+    if bd > far * far {
+        for i in 0..n {
+            let (d, u) = project(t, x, y, i)
+            if d < bd {
+                bd = d
+                bu = u
+                best = i
+            }
+        }
+    }
+    let a = t.points[best]
+    let b = t.points[(best + 1) % n]
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = (dx * dx + dy * dy).sqrt()
+    let cx = a.x + dx * bu
+    let cy = a.y + dy * bu
+    let lateral: f32 = if len > 0.0 { ((x - cx) * (0.0 - dy) + (y - cy) * dx) / len } else { 0.0 }
+    let step: f32 = t.length / n.to_f64().to_f32()
+    Loc { seg: best, along: (best.to_f64().to_f32() + bu) * step, lateral: lateral, cx: cx, cy: cy, tangent: dy.atan2(dx) }
+}
+
+pub fn pose_at(t: Track, along: f32, lateral: f32) -> (Point, f32) {
+    let n = t.points.len()
+    let step: f32 = t.length / n.to_f64().to_f32()
+    let s = along
+    while s < 0.0 { s += t.length }
+    while s >= t.length { s -= t.length }
+    let i: u64 = 0
+    let start: f32 = 0.0
+    while start + step <= s && i + 1 < n {
+        start += step
+        i += 1
+    }
+    let u = (s - start) / step
+    let a = t.points[i]
+    let b = t.points[(i + 1) % n]
+    let h = (b.y - a.y).atan2(b.x - a.x)
+    (pt(a.x + (b.x - a.x) * u - h.sin() * lateral, a.y + (b.y - a.y) * u + h.cos() * lateral), h)
+}
