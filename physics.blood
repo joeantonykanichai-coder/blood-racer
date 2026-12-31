@@ -70,7 +70,10 @@ pub fn step_car(mut c: Car, inp: Input, t: Track, grip_scale: f32) {
     let roll = limit(fwd / 11.0, -1.0, 1.0)
     let damp = 1.0 - 0.3 * limit(speed / TOP, 0.0, 1.0)
     let turn: f32 = if c.drifting { DRIFT_TURN } else { TURN }
-    c.heading += c.steer * turn * (0.3 + 0.7 * c.grip) * roll * damp * DT
+    // tyres can only push so hard sideways: with less grip the car runs wide at speed
+    let yaw = c.steer * turn * limit(c.grip, 0.55, 1.2) * roll * damp
+    let most: f32 = (if c.drifting { 105.0 } else { 78.0 }) * c.grip / limit(speed, 12.0, 100.0)
+    c.heading += limit(yaw, 0.0 - most, most) * DT
     if c.heading > 3.1415927 { c.heading -= 6.2831855 }
     if c.heading < -3.1415927 { c.heading += 6.2831855 }
 

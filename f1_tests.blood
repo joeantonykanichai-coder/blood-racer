@@ -1,0 +1,68 @@
+namespace racer
+
+fn flat_track() -> Track {
+    let t = load_track(3)
+    Track { points: t.points.clone(), half_width: 5000.0, wall: 10000.0, pads: [], length: t.length }
+}
+
+// top speed after six seconds flat out, then how far the heading turns in the next second
+fn drive(tyre: u32, wear: f32, wing: u32, damage: f32, engine: u32) -> (f32, f32) {
+    let t = flat_track()
+    let g = setup_game(3, 3, 1, tyre, wing, false)
+    let c = g.cars[0]
+    c.wear = wear
+    c.damage = damage
+    let straight = Input { throttle: 1.0, brake: 0.0, steer: 0.0, drift: false, boost: false, use_item: false, hop: false,
+        drs: false, engine: engine, pit_tyre: MEDIUM }
+    for i in 0..720 {
+        c.wear = wear
+        car_setup(mut c, straight, t, false, 3, 0.0)
+        step_car(mut c, straight, t, 1.0)
+    }
+    let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
+    let turn = straight
+    turn.steer = 1.0
+    let before = c.heading
+    for i in 0..60 {
+        car_setup(mut c, turn, t, false, 3, 0.0)
+        step_car(mut c, turn, t, 1.0)
+    }
+    let swung = (c.heading - before).sin().atan2((c.heading - before).cos())
+    (speed * 3.6, swung)
+}
+
+test "car settings change speed and cornering" {
+    let (fresh, fresh_turn) = drive(MEDIUM, 0.0, 1, 0.0, 1)
+    let (worn, worn_turn) = drive(MEDIUM, 0.6, 1, 0.0, 1)
+    let (gone, gone_turn) = drive(MEDIUM, 1.0, 1, 0.0, 1)
+    let (soft, soft_turn) = drive(SOFT, 0.0, 1, 0.0, 1)
+    let (hard, hard_turn) = drive(HARD, 0.0, 1, 0.0, 1)
+    let (low, low_turn) = drive(MEDIUM, 0.0, 0, 0.0, 1)
+    let (high, high_turn) = drive(MEDIUM, 0.0, 2, 0.0, 1)
+    let (broken, broken_turn) = drive(MEDIUM, 0.0, 1, 1.0, 1)
+    let (eco, _) = drive(MEDIUM, 0.0, 1, 0.0, 0)
+    let (push, _) = drive(MEDIUM, 0.0, 1, 0.0, 2)
+    dbg(fresh)
+    dbg(fresh_turn)
+    dbg(worn)
+    dbg(worn_turn)
+    dbg(gone)
+    dbg(gone_turn)
+    dbg(soft)
+    dbg(soft_turn)
+    dbg(hard)
+    dbg(hard_turn)
+    dbg(low)
+    dbg(low_turn)
+    dbg(high)
+    dbg(high_turn)
+    dbg(broken)
+    dbg(broken_turn)
+    dbg(eco)
+    dbg(push)
+    assert fresh - gone > 50.0
+    assert low - high > 25.0
+    assert high_turn > low_turn * 1.25
+    assert gone_turn < fresh_turn * 0.65
+    assert push - eco > 18.0
+}

@@ -848,8 +848,8 @@ function bar(x, y, w, v, color, label) {
   text(label, x + w + 8, y + 9, 12);
 }
 function carPanel() {
-  const o = 8, x = 16, y = vh - 138, tyre = snap[o+20], wear = snap[o+21], temp = snap[o+23];
-  g.fillStyle = 'rgba(8,10,14,.6)'; g.fillRect(x - 8, y - 26, 236, 156);
+  const o = 8, x = 16, y = vh - 158, tyre = snap[o+20], wear = snap[o+21], temp = snap[o+23];
+  g.fillStyle = 'rgba(8,10,14,.6)'; g.fillRect(x - 8, y - 26, 236, 176);
   g.lineWidth = 5; g.strokeStyle = TYRE_COLORS[tyre]; g.beginPath(); g.arc(x + 12, y - 6, 11, 0, 7); g.stroke();
   text(TYRES[tyre], x + 32, y, 15, 'left', TYRE_COLORS[tyre]);
   const kmh = snap[o+3]*3.6, gear = Math.max(1, Math.min(8, Math.floor(kmh/30) + 1));
@@ -860,10 +860,15 @@ function carPanel() {
   bar(x, y + 68, 140, 1 - snap[o+24], snap[o+24] < .3 ? '#c9ccd2' : '#ff4a3a', 'front wing');
   text(`${MODES[snap[o+29]]}  (1/2/3)`, x, y + 95, 13);
   text(`next: ${TYRES[pitTyre]} (T)`, x, y + 113, 13, 'left', TYRE_COLORS[pitTyre]);
+  // what the car is actually capable of right now, after tyres, wing, fuel, heat and damage
+  const grip = Math.round(snap[5]*100), top = Math.round(snap[6]*162);
+  text(`grip ${grip}%`, x, y + 133, 14, 'left', grip >= 95 ? '#5dff6a' : grip >= 70 ? '#ffd21f' : '#ff4a3a');
+  text(`top ${top} km/h`, x + 215, y + 133, 14, 'right', top >= 150 ? '#5dff6a' : top >= 130 ? '#ffd21f' : '#ff4a3a');
   const drs = snap[o+25];
   text(drs === 2 ? 'DRS OPEN' : drs === 1 ? 'DRS: press F' : 'DRS', x + 215, y + 95, 13, 'right', drs === 2 ? '#5dff6a' : drs === 1 ? '#ffd21f' : '#777777');
   if (snap[o+26] > 0) text(`PIT STOP ${snap[o+26].toFixed(1)}`, vw/2, vh*.4, 40, 'center', '#ffd21f');
   else if (snap[o+28]) text('PIT LANE - speed limited', vw/2, vh*.4, 20, 'center', '#ffd21f');
+  else if (wear >= 1) text('TYRES GONE - pit now, pit lane on the left', vw/2, vh*.14, 22, 'center', '#ff4a3a');
   else if (wear > .62 || snap[o+24] > .5) text('BOX BOX - pit lane on the left', vw/2, vh*.14, 20, 'center', '#ff8a5a');
 }
 

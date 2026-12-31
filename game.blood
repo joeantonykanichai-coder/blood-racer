@@ -137,6 +137,8 @@ pub fn write_snapshot(g: Game, mut out: [f32]) -> u32 {
     out[2] = if g.time < 0.0 { 0.0 } else { g.time }
     out[3] = g.laps.to_f64().to_f32()
     out[4] = g.cars.len().to_f64().to_f32()
+    out[5] = g.cars[0].grip
+    out[6] = g.cars[0].top
     for i in 0..g.cars.len() {
         let c = g.cars[i]
         let o = SNAP_HEADER + SNAP_STRIDE * i

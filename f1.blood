@@ -42,30 +42,35 @@ pub fn car_setup(mut c: Car, inp: Input, t: Track, chased: bool, laps: u32, time
     if allowed && inp.drs { c.drs = true }
     c.drs_ready = allowed
 
-    let tyre_grip: f32 = if c.tyre == SOFT { 1.12 } else if c.tyre == MEDIUM { 1.03 } else { 0.95 }
-    let wear_loss: f32 = 0.34 * c.wear * c.wear
-    let wing_grip: f32 = if c.wing == 0 { 0.92 } else if c.wing == 2 { 1.09 } else { 1.0 }
-    let wing_top: f32 = if c.wing == 0 { 1.06 } else if c.wing == 2 { 0.95 } else { 1.0 }
-    let mode_power: f32 = if c.engine == 0 { 0.91 } else if c.engine == 2 { 1.09 } else { 1.0 }
-    let mode_top: f32 = if c.engine == 0 { 0.96 } else if c.engine == 2 { 1.035 } else { 1.0 }
+    // compound: soft is quick, hard is slow but lasts
+    let tyre_grip: f32 = if c.tyre == SOFT { 1.14 } else if c.tyre == MEDIUM { 1.0 } else { 0.88 }
+    let tyre_top: f32 = if c.tyre == SOFT { 1.035 } else if c.tyre == MEDIUM { 1.0 } else { 0.965 }
+    // wing: low is fast in a straight line, high holds on in corners
+    let wing_grip: f32 = if c.wing == 0 { 0.80 } else if c.wing == 2 { 1.20 } else { 1.0 }
+    let wing_top: f32 = if c.wing == 0 { 1.12 } else if c.wing == 2 { 0.89 } else { 1.0 }
+    let mode_power: f32 = if c.engine == 0 { 0.80 } else if c.engine == 2 { 1.22 } else { 1.0 }
+    let mode_top: f32 = if c.engine == 0 { 0.91 } else if c.engine == 2 { 1.07 } else { 1.0 }
 
-    c.grip = tyre_grip * (1.0 - wear_loss) * wing_grip * (1.0 - 0.22 * c.damage)
-    c.power = mode_power * (1.06 - 0.09 * c.fuel)
-    c.top = wing_top * mode_top * (1.02 - 0.03 * c.fuel)
+    // worn tyres lose grip, drive and speed; bare tyres are close to undriveable
+    let bare: f32 = if c.wear >= 1.0 { 1.0 } else { 0.0 }
+    c.grip = tyre_grip * wing_grip * (1.0 - 0.40 * c.wear) * (1.0 - 0.35 * bare) * (1.0 - 0.40 * c.damage)
+    c.power = mode_power * (1.12 - 0.20 * c.fuel) * (1.0 - 0.28 * c.wear)
+    c.top = tyre_top * wing_top * mode_top * (1.05 - 0.08 * c.fuel) * (1.0 - 0.18 * c.wear * c.wear.sqrt()) *
+        (1.0 - 0.22 * bare) * (1.0 - 0.16 * c.damage)
     if c.drs {
-        c.top *= 1.09
-        c.power *= 1.1
+        c.top *= 1.15
+        c.power *= 1.2
     }
     if c.temp > 0.92 {
-        c.power *= 0.72
-        c.top *= 0.9
+        c.power *= 0.6
+        c.top *= 0.82
     }
     if c.fuel <= 0.0 { c.top *= 0.55 }
 
     // wear, fuel and heat
     let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
     if speed > 5.0 {
-        let life: f32 = if c.tyre == SOFT { 240.0 } else if c.tyre == MEDIUM { 420.0 } else { 650.0 }
+        let life: f32 = if c.tyre == SOFT { 110.0 } else if c.tyre == MEDIUM { 190.0 } else { 300.0 }
         let abuse: f32 = if c.drifting { 3.0 } else if c.offtrack { 1.8 } else { 1.0 }
         c.wear = clamp01(c.wear + abuse * DT / life)
     }
