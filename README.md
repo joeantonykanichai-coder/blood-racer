@@ -31,4 +31,3 @@ sh build.sh
 python3 make_html.py
 ```
 
-Built with help from Claude.
