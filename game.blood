@@ -24,7 +24,7 @@ pub fn new_game(track_id: u32, laps: u32, skill: u32) -> Game {
         let l = locate(t, p.x, p.y, t.points.len() - 1)
         cars.push(Car { x: p.x, y: p.y, vx: 0.0, vy: 0.0, heading: h, steer: 0.0, boost: 0.0, boosting: false,
             drifting: false, drift_time: 0.0, offtrack: false, seg: l.seg, along: l.along, lap: 0, checkpoint: 0,
-            lap_time: 0.0, best_lap: 0.0, finish_time: 0.0, place: (i + 1).to_u32() })
+            lap_time: 0.0, best_lap: 0.0, finish_time: 0.0, place: (slot + 1).to_u32() })
     }
     Game { track: move t, cars: move cars, time: -3.0, laps: laps, skill: skill, finished: 0 }
 }

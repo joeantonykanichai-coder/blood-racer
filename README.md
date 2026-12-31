@@ -15,7 +15,7 @@ My first experiment with [Blood](https://github.com/anomalyco/blood), a new syst
 | Arrows / WASD | Drive |
 | Space | Drift |
 | Shift | Boost |
-| C / Esc / R / M | Camera / pause / restart / mute |
+| C / G / Esc / R / M | Camera / graphics quality / pause / restart / mute |
 
 ## How it's built
 

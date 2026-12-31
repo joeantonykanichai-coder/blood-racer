@@ -35,10 +35,16 @@ async function bake(name, file, {height, length, sx, keep, color} = {}) {
   const b = bounds(t), s = length ? length/b.size[0] : height ? height/b.size[1] : 1;
   const mid = [(b.lo[0]+b.hi[0])/2, b.lo[1], (b.lo[2]+b.hi[2])/2], scale = [s, s, s];
   if (sx) { scale[2] = sx/b.size[2]; }
+  // natural colours for foliage (teal in the pack) and rocks (tan)
+  if (['pine','oak','fat','bush','grove'].includes(name)) t = t.map(f => {
+    const h = hue(f.color); return h > 140 && h < 200 && sat(f.color) > .25
+      ? {p: f.p, color: [.30*f.color[1], .55*f.color[1], .20*f.color[1]]} : f;
+  });
+  if (name === 'rock') t = t.map(f => { const v = (f.color[0] + f.color[1] + f.color[2])/3 * .72; return {p: f.p, color: [v, v, v*1.04]}; });
   const buf = Buffer.alloc(t.length*3*9); let o = 0;
   for (const {p, color} of t) {
     const q = p.map(v => v.map((c,k) => (c - (keep && k === 1 ? 0 : mid[k])) * scale[k]));
-    const n = area(q).n, light = .72 + .24*Math.abs(n[1]) + .12*Math.abs(n[2]) - .04;
+    const n = area(q).n, light = 1;   // the game lights the models itself
     for (const v of q) {
       for (const c of v) { buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(c*500))), o); o += 2; }
       for (const c of color) buf[o++] = Math.max(0, Math.min(255, Math.round(c*light)));

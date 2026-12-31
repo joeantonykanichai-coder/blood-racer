@@ -41,6 +41,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR' && mode !== 'menu') start();
   if (e.code === 'KeyM') muted = !muted;
   if (e.code === 'KeyC') firstPerson = !firstPerson;
+  if (e.code === 'KeyG') { quality = (quality+1) % 3; resize(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); if (mode === 'race') togglePause(); });
@@ -107,7 +108,7 @@ function showMenu() {
   el('p', 'Arrows / WASD drive. Space while turning = drift. Shift = boost.');
   el('p', 'Long drifts fill the boost bar and give a kick on release. Cyan pads also boost.');
   el('p', 'C switches between chase and first-person view.');
-  el('p', 'Esc pause, R restart, M mute.');
+  el('p', 'Esc pause, R restart, M mute, G graphics quality.');
   track = loadTrack(opt.track);
 }
 function togglePause() {
@@ -146,44 +147,187 @@ const shader = (type, src) => {
   if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
   return o;
 };
-const prog = gl.createProgram();
-gl.attachShader(prog, shader(gl.VERTEX_SHADER, `
-attribute vec3 p, c; uniform mat4 vp; uniform vec4 m; varying vec3 col; varying float fog;
-void main() {
-  vec3 w = vec3(m.x + p.x*m.z - p.z*m.w, p.y, m.y + p.x*m.w + p.z*m.z);
-  gl_Position = vp * vec4(w, 1.0);
-  col = c; fog = clamp((gl_Position.w - 90.0) / 260.0, 0.0, 1.0);
-}`));
-gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `
-precision mediump float; varying vec3 col; varying float fog;
-void main() { gl_FragColor = vec4(mix(col, vec3(0.62, 0.76, 0.90), fog), 1.0); }`));
-gl.linkProgram(prog); gl.useProgram(prog);
-const aP = gl.getAttribLocation(prog, 'p'), aC = gl.getAttribLocation(prog, 'c');
-const uVP = gl.getUniformLocation(prog, 'vp'), uM = gl.getUniformLocation(prog, 'm');
-gl.enableVertexAttribArray(aP); gl.enableVertexAttribArray(aC);
-gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.clearColor(0.62, 0.76, 0.90, 1);
-
-const rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16)/255);
-function quad(a, pa, pb, pc, pd, color) {
-  const c = rgb(color);
-  for (const p of [pa,pb,pc,pa,pc,pd]) a.push(p[0], p[1], p[2], c[0], c[1], c[2]);
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'p'); gl.bindAttribLocation(p, 1, 'c'); gl.bindAttribLocation(p, 2, 'n'); gl.bindAttribLocation(p, 3, 'k');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+};
+const HEAD = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+`;
+const NOISE = `
+float hash(vec2 q) { q = fract(q * vec2(0.1031, 0.1030)); q += dot(q, q.yx + 33.33); return fract((q.x + q.y) * q.x); }
+float noise(vec2 q) {
+  vec2 i = floor(q), f = fract(q); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y);
 }
-function prism(a, x0, x1, y0, y1, z0, z1, top, side, end) {
-  quad(a, [x0,y1,z0], [x1,y1,z0], [x1,y1,z1], [x0,y1,z1], top);
-  quad(a, [x0,y0,z0], [x1,y0,z0], [x1,y1,z0], [x0,y1,z0], side);
-  quad(a, [x0,y0,z1], [x1,y0,z1], [x1,y1,z1], [x0,y1,z1], side);
-  quad(a, [x0,y0,z0], [x0,y0,z1], [x0,y1,z1], [x0,y1,z0], end);
-  quad(a, [x1,y0,z0], [x1,y0,z1], [x1,y1,z1], [x1,y1,z0], end);
+const vec3 SUN = vec3(0.507, 0.700, 0.502);
+const vec3 HAZE = vec3(0.70, 0.79, 0.88);`;
+const PLACE = `
+attribute vec3 p, c, n; attribute float k; uniform vec4 m;
+vec3 turn(vec3 q) { return vec3(q.x*m.z - q.z*m.w, q.y, q.x*m.w + q.z*m.z); }
+vec3 world() { return turn(p) + vec3(m.x, 0.0, m.y); }`;
+
+const lit = program(PLACE + `
+uniform mat4 vp; varying vec3 col, nor, pos; varying float mat_;
+void main() { pos = world(); nor = turn(n); col = c; mat_ = k; gl_Position = vp * vec4(pos, 1.0); }`,
+HEAD + NOISE + `
+varying vec3 col, nor, pos; varying float mat_;
+uniform vec3 eye, lightR, lightU, centre; uniform float radius, shadowOn; uniform sampler2D shadowMap;
+float shadowAt(vec2 uv, float d) {
+  return step(d, dot(texture2D(shadowMap, uv), vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)));
+}
+float sunlight() {
+  if (shadowOn < 0.5) return 1.0;
+  vec3 q = pos - centre;
+  vec2 uv = vec2(dot(q, lightR), dot(q, lightU)) / radius * 0.5 + 0.5;
+  float d = 0.5 - dot(q, SUN) / (2.0*radius) - 0.45/radius;
+  // 3x3 filter weighted by the position inside the texel, which gives smooth edges
+  vec2 st = uv*2048.0 - 0.5, f = fract(st), base = (floor(st) + 0.5) / 2048.0;
+  vec3 wx = vec3(1.0 - f.x, 1.0, f.x), wy = vec3(1.0 - f.y, 1.0, f.y);
+  float sum = 0.0;
+  for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++)
+    sum += wx[x] * wy[y] * shadowAt(base + vec2(float(x) - 0.5, float(y) - 0.5)/1024.0*0.75, d);
+  return sum / 4.0;
+}
+void main() {
+  vec3 view = eye - pos; float dist = length(view); view /= dist;
+  float haze = 1.0 - exp(-max(dist - 40.0, 0.0) * 0.0032);
+  if (mat_ > 5.5) {          // soft contact shadow under a car
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 0.5 * (1.0 - smoothstep(0.35, 1.0, length(col.xy)))); return;
+  }
+  if (mat_ > 4.5) { gl_FragColor = vec4(0.03, 0.03, 0.035, 0.55 * (1.0 - haze)); return; }   // skid mark
+  vec3 base = col;
+  vec3 N = normalize(nor); if (dot(N, view) < 0.0) N = -N;
+  float near = clamp(1.0 - dist/70.0, 0.0, 1.0);
+  if (mat_ > 0.5 && mat_ < 1.5) {          // asphalt: patches, plus grain close up
+    base *= 0.82 + 0.26*noise(pos.xz*0.22) + (noise(pos.xz*7.0) - 0.5)*0.3*near + (noise(pos.xz*1.7) - 0.5)*0.12;
+  } else if (mat_ > 1.5 && mat_ < 2.5) {   // grass: clumps and dry patches
+    float a = noise(pos.xz*0.07), b = noise(pos.xz*0.6);
+    base *= mix(vec3(0.70, 0.74, 0.66), vec3(1.02, 0.92, 0.72), a) * (0.85 + 0.3*b) * (1.0 + (noise(pos.xz*5.0) - 0.5)*0.6*near);
+  }
+  float sun = sunlight() * max(dot(N, SUN), 0.0);
+  vec3 ambient = mix(vec3(0.30, 0.27, 0.22), vec3(0.50, 0.58, 0.72), N.y*0.5 + 0.5);
+  vec3 rgb = base * (ambient + vec3(0.90, 0.83, 0.70) * sun);
+  if (mat_ > 2.5 && mat_ < 3.5) {          // car paint: highlight and sky reflection
+    float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+    vec3 R = reflect(-view, N);
+    float gloss = 0.25 + 0.75*sat;
+    rgb += vec3(1.0, 0.95, 0.85) * pow(max(dot(R, SUN), 0.0), 48.0) * gloss * (0.3 + sun);
+    rgb = mix(rgb, mix(vec3(0.25, 0.24, 0.22), HAZE, smoothstep(-0.2, 0.5, R.y)), gloss * (0.06 + 0.45*pow(1.0 - max(dot(N, view), 0.0), 3.0)));
+  }
+  if (mat_ > 3.5) rgb = col * 1.15;        // lights and boost pads glow
+  gl_FragColor = vec4(mix(rgb, HAZE, haze), 1.0);
+}`);
+const caster = program(PLACE + `
+uniform vec3 lightR, lightU, centre, sunDir; uniform float radius; varying float depth;
+void main() {
+  vec3 q = world() - centre;
+  depth = 0.5 - dot(q, sunDir) / (2.0*radius);
+  gl_Position = vec4(dot(q, lightR)/radius, dot(q, lightU)/radius, depth*2.0 - 1.0, 1.0);
+}`, HEAD + `varying float depth;
+void main() {
+  vec4 e = fract(depth * vec4(1.0, 255.0, 65025.0, 16581375.0));
+  gl_FragColor = e - e.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
+}`);
+const sky = program(`attribute vec2 p; varying vec2 q; void main() { q = p; gl_Position = vec4(p, 0.0, 1.0); }`,
+HEAD + NOISE + `
+varying vec2 q; uniform vec3 fwd, right, up; uniform vec2 lens;
+void main() {
+  vec3 d = normalize(fwd + right*q.x*lens.x + up*q.y*lens.y);
+  float h = max(d.y, 0.0);
+  vec3 rgb = mix(HAZE, vec3(0.22, 0.45, 0.80), pow(h, 0.55));
+  float s = max(dot(d, SUN), 0.0);
+  rgb += vec3(1.0, 0.85, 0.55) * (pow(s, 900.0)*1.4 + pow(s, 12.0)*0.18);
+  vec2 cl = d.xz / (h + 0.12) * 1.6;
+  float cloud = noise(cl) * 0.55 + noise(cl*2.3) * 0.3 + noise(cl*5.1) * 0.15;
+  rgb = mix(rgb, vec3(0.97, 0.97, 0.99), smoothstep(0.52, 0.78, cloud) * smoothstep(0.02, 0.2, h));
+  // two ranges of hills round the horizon
+  vec2 ring = normalize(d.xz + 1e-4);
+  float far = 0.045 + 0.09*noise(ring*3.0) + 0.02*noise(ring*14.0);
+  float close = 0.015 + 0.055*noise(ring*5.0 + 9.0) + 0.012*noise(ring*30.0);
+  if (d.y < far) rgb = mix(vec3(0.42, 0.54, 0.69), HAZE, 0.25);
+  if (d.y < close) rgb = mix(vec3(0.24, 0.36, 0.30), HAZE, 0.45);
+  if (d.y < 0.0) rgb = HAZE;
+  gl_FragColor = vec4(rgb, 1.0);
+}`);
+const uni = (p, ...names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
+const U = uni(lit, 'vp','m','eye','lightR','lightU','centre','radius','shadowOn','shadowMap');
+const C = uni(caster, 'm','lightR','lightU','centre','radius','sunDir');
+const S = uni(sky, 'fwd','right','up','lens');
+const skyBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+const STRIDE = 10;   // position 3, colour 3, normal 3, material 1
+const rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16)/255);
+const MATERIAL = {'#4a4d55':1, '#46494f':1, '#4d8a42':2, '#47823d':2, '#3d6b34':2, '#20d8e8':4, '#ff7a18':4};
+function quad(a, pa, pb, pc, pd, color) {
+  const c = rgb(color), k = MATERIAL[color] || 0;
+  for (const p of [pa,pb,pc,pa,pc,pd]) a.push(p[0], p[1], p[2], c[0], c[1], c[2], 0, 1, 0, k);
+}
+// flat normal per triangle (the shader flips it towards the camera, so winding does not matter)
+function normals(a) {
+  for (let i = 0; i + 3*STRIDE <= a.length; i += 3*STRIDE) {
+    const j = i+STRIDE, l = j+STRIDE;
+    const ux = a[j]-a[i], uy = a[j+1]-a[i+1], uz = a[j+2]-a[i+2], vx = a[l]-a[i], vy = a[l+1]-a[i+1], vz = a[l+2]-a[i+2];
+    let x = uy*vz-uz*vy, y = uz*vx-ux*vz, z = ux*vy-uy*vx; const d = Math.hypot(x,y,z) || 1;
+    x /= d; y /= d; z /= d;
+    // model triangles can face inwards: point the normal up or away from the model centre
+    if (y < -0.3) { x = -x; y = -y; z = -z; }
+    for (const o of [i, j, l]) { a[o+6] = x; a[o+7] = y; a[o+8] = z; }
+  }
+}
+function attributes() {
+  for (const [i, size, off] of [[0,3,0], [1,3,12], [2,3,24], [3,1,36]]) {
+    gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, size, gl.FLOAT, false, STRIDE*4, off);
+  }
 }
 function mesh(data) {
+  normals(data);
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
-  return {buf, n: data.length/6};
+  return {buf, n: data.length/STRIDE};
 }
+let modelAt = U.m;
 function draw(m, x = 0, z = 0, cos = 1, sin = 0) {
-  gl.uniform4f(uM, x, z, cos, sin); gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
-  gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(aC, 3, gl.FLOAT, false, 24, 12);
-  gl.drawArrays(gl.TRIANGLES, 0, m.n);
+  gl.uniform4f(modelAt, x, z, cos, sin); gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
+  attributes(); gl.drawArrays(gl.TRIANGLES, 0, m.n);
+}
+
+// sun shadows: the scenery never moves, so its shadow map is drawn once per track
+const SIZE = 2048, sunDir = [0.507, 0.700, 0.502];
+const lr = [sunDir[2], 0, -sunDir[0]].map(v => v / Math.hypot(sunDir[0], sunDir[2]));
+const lu = [sunDir[1]*lr[2] - sunDir[2]*lr[1], sunDir[2]*lr[0] - sunDir[0]*lr[2], sunDir[0]*lr[1] - sunDir[1]*lr[0]];
+const shadowTex = gl.createTexture(), shadowFbo = gl.createFramebuffer(), depthBuf = gl.createRenderbuffer();
+gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SIZE, SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+gl.bindRenderbuffer(gl.RENDERBUFFER, depthBuf); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, SIZE, SIZE);
+gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shadowTex, 0);
+gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthBuf);
+const canShadow = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+let centre = [0,0,0], radius = 300;
+function castShadows() {
+  centre = [(track.minX+track.maxX)/2, 0, (track.minY+track.maxY)/2];
+  radius = Math.hypot(track.maxX-track.minX, track.maxY-track.minY)/2 + 45;
+  if (!canShadow) return;
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo); gl.viewport(0, 0, SIZE, SIZE);
+  gl.clearColor(1,1,1,1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(caster); gl.uniform3fv(C.lightR, lr); gl.uniform3fv(C.lightU, lu); gl.uniform3fv(C.centre, centre);
+  gl.uniform3fv(C.sunDir, sunDir); gl.uniform1f(C.radius, radius);
+  modelAt = C.m; draw(world); modelAt = U.m;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, glc.width, glc.height);
+  gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 }
 // CC0 models from models.js: int16 position (x500) and rgb per vertex, unpacked once
 const models = {};
@@ -194,13 +338,16 @@ for (const [name, b64] of Object.entries(window.MODELS)) {
   }
   models[name] = a;
 }
-const cars = [0,1,2,3,4,5].map(i => mesh(models['car'+i]));
+const cars = [0,1,2,3,4,5].map(i => { const a = []; put(a, 'car'+i, 0, 0); for (let o = 9; o < a.length; o += STRIDE) a[o] = 3; return mesh(a); });
+const blob = (() => { const a = [];
+  for (const [u, v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) a.push(u*3 - .25, .07, v*1.7 + .1, u, v, 0, 0, 1, 0, 6);
+  return mesh(a); })();
 // copy a model into the static world; (dx,dz) is where its +x axis points
 function put(a, name, x, z, dx = 1, dz = 0, sx = 1, sy = 1, sz = 1, y = 0) {
   const m = models[name];
   for (let i = 0; i < m.length; i += 6) {
     const px = m[i]*sx, pz = m[i+2]*sz;
-    a.push(x + px*dx - pz*dz, y + m[i+1]*sy, z + px*dz + pz*dx, m[i+3], m[i+4], m[i+5]);
+    a.push(x + px*dx - pz*dz, y + m[i+1]*sy, z + px*dz + pz*dx, m[i+3], m[i+4], m[i+5], 0, 1, 0, 0);
   }
 }
 const flame = (() => { const a = []; quad(a, [-2,.45,-.6], [-4.4,.65,0], [-2,.85,.6], [-2,.65,0], '#ff7a18'); return mesh(a); })();
@@ -278,8 +425,8 @@ function buildWorld() {
 }
 
 // skid marks live in a fixed ring of quads
-const SKIDS = 600, skidData = new Float32Array(36), skidBuf = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, skidBuf); gl.bufferData(gl.ARRAY_BUFFER, SKIDS*144, gl.DYNAMIC_DRAW);
+const SKIDS = 600, skidData = new Float32Array(60), skidBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, skidBuf); gl.bufferData(gl.ARRAY_BUFFER, SKIDS*240, gl.DYNAMIC_DRAW);
 let skidNext = 0, skidCount = 0;
 function clearSkids() { skidNext = skidCount = 0; prevWheel.fill(null); }
 function addSkid(a, b) {
@@ -287,8 +434,8 @@ function addSkid(a, b) {
   if (l < .05 || l > 6) return;
   nx *= .9/l; ny *= .9/l;
   const v = [[a[0]+nx,a[1]+ny],[b[0]+nx,b[1]+ny],[b[0]-nx,b[1]-ny],[a[0]+nx,a[1]+ny],[b[0]-nx,b[1]-ny],[a[0]-nx,a[1]-ny]];
-  v.forEach((p, i) => skidData.set([p[0], .06, p[1], .17, .17, .19], i*6));
-  gl.bindBuffer(gl.ARRAY_BUFFER, skidBuf); gl.bufferSubData(gl.ARRAY_BUFFER, skidNext*144, skidData);
+  v.forEach((p, i) => skidData.set([p[0], .06, p[1], 0, 0, 0, 0, 1, 0, 5], i*10));
+  gl.bindBuffer(gl.ARRAY_BUFFER, skidBuf); gl.bufferSubData(gl.ARRAY_BUFFER, skidNext*240, skidData);
   skidNext = (skidNext+1) % SKIDS; skidCount = Math.min(skidCount+1, SKIDS);
 }
 
@@ -301,13 +448,22 @@ function camera(ex, ey, ez, tx, ty, tz, fov) {
   const de = -(fx*ex + fy*ey + fz*ez);
   vp.set([x*rx, t*ux, A*fx, fx,  0, t*uy, A*fy, fy,  x*rz, t*uz, A*fz, fz,
           -x*(rx*ex+rz*ez), -t*(ux*ex+uy*ey+uz*ez), A*de + B, de]);
-  gl.uniformMatrix4fv(uVP, false, vp);
+  gl.useProgram(sky); gl.uniform3f(S.fwd, fx, fy, fz); gl.uniform3f(S.right, rx, 0, rz); gl.uniform3f(S.up, ux, uy, uz);
+  gl.uniform2f(S.lens, Math.tan(fov/2)*vw/vh, Math.tan(fov/2));
+  gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf); for (let i = 1; i < 4; i++) gl.disableVertexAttribArray(i);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.disable(gl.DEPTH_TEST); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(lit); gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3f(U.eye, ex, ey, ez);
+  gl.uniform3fv(U.lightR, lr); gl.uniform3fv(U.lightU, lu); gl.uniform3fv(U.centre, centre);
+  gl.uniform1f(U.radius, radius); gl.uniform1i(U.shadowMap, 0);
+  gl.uniform1f(U.shadowOn, canShadow && quality < 2 ? 1 : 0);
 }
 
 let vw = 0, vh = 0, dpr = 1, camYaw = 0, fov = 1.05, firstPerson = false;
+let quality = 0, slow = 0, frames = 0;   // 0 = sharpest, 2 = fastest
 function resize() {
   vw = innerWidth; vh = innerHeight;
-  const d3 = Math.min(devicePixelRatio || 1, 1.25); dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const d3 = [Math.min(devicePixelRatio || 1, 1.25), 1, .75][quality]; dpr = Math.min(devicePixelRatio || 1, 1.5);
   glc.width = Math.round(vw*d3); glc.height = Math.round(vh*d3);
   cv.width = Math.round(vw*dpr); cv.height = Math.round(vh*dpr);
   gl.viewport(0, 0, glc.width, glc.height);
@@ -315,9 +471,36 @@ function resize() {
 addEventListener('resize', resize); resize();
 const turnTo = (a, b) => Math.atan2(Math.sin(b-a), Math.cos(b-a));
 
+// drops resolution (then shadows) if the laptop cannot hold about 45 fps
+function watchSpeed(dt) {
+  if (mode !== 'race' || quality >= 2) return;
+  slow += dt; if (++frames < 120) return;
+  if (slow/frames > .022) { quality++; resize(); }
+  slow = frames = 0;
+}
+// tyre smoke: a small fixed pool of puffs drawn on the 2D layer
+const puffs = Array.from({length:60}, () => ({life:0, x:0, y:0, z:0}));
+let puffNext = 0;
+function puff(x, z) {
+  const p = puffs[puffNext++ % puffs.length];
+  p.life = 1; p.x = x + Math.random() - .5; p.z = z + Math.random() - .5; p.y = .3;
+}
+function drawSmoke(dt) {
+  for (const p of puffs) {
+    if (p.life <= 0) continue;
+    p.life -= dt*1.6; p.y += dt*1.5;
+    const w = vp[3]*p.x + vp[7]*p.y + vp[11]*p.z + vp[15];
+    if (w < 3 || p.life <= 0) continue;
+    const x = (vp[0]*p.x + vp[4]*p.y + vp[8]*p.z + vp[12])/w, y = (vp[1]*p.x + vp[5]*p.y + vp[9]*p.z + vp[13])/w;
+    g.fillStyle = `rgba(225,225,230,${.22*p.life})`; g.beginPath();
+    g.arc((x+1)*vw/2, (1-y)*vh/2, Math.min(70, (1.7 - p.life)*vh/w*.8), 0, 7); g.fill();
+  }
+}
+
 function scene(dt) {
-  if (worldFor !== track) buildWorld();
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (worldFor !== track) { buildWorld(); castShadows(); }
+  watchSpeed(dt);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
   if (!snap) {
     // menu: slow fly-around of the chosen track
     const cx = (track.minX+track.maxX)/2, cz = (track.minY+track.maxY)/2, r = (track.maxX-track.minX)*.6 + 60, t = performance.now()/9000;
@@ -332,27 +515,41 @@ function scene(dt) {
   if (firstPerson) camera(x + c*.3, 1.75, z + s*.3, x + c*20, 1.2, z + s*20, fov);
   else camera(x - c*9.5, 4.6, z - s*9.5, x + c*7, .8, z + s*7, fov);
   draw(world);
+  gl.enable(gl.BLEND); gl.depthMask(false);
+  if (skidCount) draw({buf:skidBuf, n:skidCount*6});
+  for (let i = 0; i < 6; i++) { const o = 8+16*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
+  gl.disable(gl.BLEND); gl.depthMask(true);
   for (let i = 0; i < 6; i++) {
     const o = 8+16*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
     const ch = i ? snap[o+2] : h;
     if (snap[o+6] && mode === 'race') {
       const w = [cx - Math.cos(ch)*1.4, cz - Math.sin(ch)*1.4];
       if (prevWheel[i]) addSkid(prevWheel[i], w);
+      if (dt > 0 && Math.random() < .6) puff(w[0], w[1]);
       prevWheel[i] = w;
     } else prevWheel[i] = null;
     if (i === 0 && firstPerson) continue;
     draw(cars[i], cx, cz, Math.cos(ch), Math.sin(ch));
     if (snap[o+5]) draw(flame, cx, cz, Math.cos(ch), Math.sin(ch));
   }
-  if (skidCount) draw({buf:skidBuf, n:skidCount*6});
 }
 function cockpit() {
   const w = vw, h = vh, r = Math.min(w, h)*.2;
-  g.fillStyle = COLORS[0]; g.beginPath(); g.moveTo(w*.16, h); g.quadraticCurveTo(w*.3, h*.91, w*.5, h*.9);
-  g.quadraticCurveTo(w*.7, h*.91, w*.84, h); g.fill();
-  g.save(); g.translate(w/2, h + r*.35); g.rotate(snap[8+15]*1.3);
-  g.strokeStyle = '#15181c'; g.lineWidth = r*.17; g.beginPath(); g.arc(0, 0, r, 0, 7); g.stroke();
-  g.beginPath(); g.moveTo(-r, 0); g.lineTo(r, 0); g.stroke(); g.restore();
+  const paintG = g.createLinearGradient(0, h*.86, 0, h);
+  paintG.addColorStop(0, '#ffe680'); paintG.addColorStop(.3, '#f2b90f'); paintG.addColorStop(1, '#8a6400');
+  g.fillStyle = paintG; g.beginPath(); g.moveTo(w*.16, h); g.quadraticCurveTo(w*.3, h*.88, w*.5, h*.87);
+  g.quadraticCurveTo(w*.7, h*.88, w*.84, h); g.fill();
+  const dash = g.createLinearGradient(0, h*.92, 0, h);
+  dash.addColorStop(0, '#2c3138'); dash.addColorStop(1, '#0b0d10');
+  g.fillStyle = dash; g.beginPath(); g.moveTo(0, h); g.quadraticCurveTo(w*.5, h*.87, w, h); g.fill();
+  g.save(); g.translate(w/2, h + r*.3); g.rotate(snap[8+15]*1.3);
+  g.lineCap = 'round';
+  for (const [c, lw] of [['#08090b', .2], ['#2a2e35', .12], ['#4a505a', .03]]) {
+    g.strokeStyle = c; g.lineWidth = r*lw; g.beginPath(); g.arc(0, 0, r, 0, 7); g.stroke();
+  }
+  g.strokeStyle = '#1c1f24'; g.lineWidth = r*.16; g.beginPath(); g.moveTo(-r, 0); g.lineTo(r, 0); g.moveTo(0, 0); g.lineTo(0, r); g.stroke();
+  g.fillStyle = '#d8432f'; g.fillRect(-r*.04, -r*1.1, r*.08, r*.2);
+  g.restore();
 }
 // warns about the next sharp bend, since you can no longer see the whole road from above
 function cornerWarning() {
@@ -420,6 +617,7 @@ function frame(now) {
   }
   scene(dt);
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, vw, vh);
+  if (snap) drawSmoke(mode === 'race' ? dt : 0);
   if (snap && firstPerson) cockpit();
   if (snap && mode === 'race') cornerWarning();
   if (snap) { hud(); sound(snap[11], snap[13]); } else sound(0, 0);
