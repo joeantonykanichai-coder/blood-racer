@@ -22,14 +22,14 @@ function paint(tris, to) {
   return tris.map(t => {
     if (best === undefined || sat(t.color) <= .45 || Math.round(hue(t.color)/20) % 18 !== best) return t;
     const k = Math.min(1.1, .25 + .75 * Math.max(...t.color)/230);
-    return {p: t.p, color: target.map(v => Math.min(255, v*k))};
+    return {...t, color: target.map(v => Math.min(255, v*k))};
   });
 }
 const out = {};
 async function bake(name, file, {height, length, sx, keep, color} = {}) {
   let t = await load(file);
   // models face +z; the game's forward is +x
-  t = t.map(({p, color}) => ({color, p: p.map(([x,y,z]) => [z, y, -x])}));
+  t = t.map(({p, color, node}) => ({color, node, p: p.map(([x,y,z]) => [z, y, -x])}));
   if (keep) t = t.filter(keep);
   if (color) t = paint(t, color);
   const b = bounds(t), s = length ? length/b.size[0] : height ? height/b.size[1] : 1;
@@ -53,10 +53,33 @@ async function bake(name, file, {height, length, sx, keep, color} = {}) {
   out[name] = buf.toString('base64');
   console.log(name, t.length, 'triangles');
 }
+// cars are split so the game can lean the body and spin and steer each wheel
+async function bakeCar(name, file, color) {
+  let t = (await load(file)).map(f => ({...f, p: f.p.map(([x,y,z]) => [z, y, -x])}));
+  t = paint(t, color);
+  const b = bounds(t), s = 4.4/b.size[0], mid = [(b.lo[0]+b.hi[0])/2, b.lo[1], (b.lo[2]+b.hi[2])/2];
+  const move = p => p.map(v => v.map((c,k) => (c - mid[k])*s));
+  const pack = (tris, origin) => {
+    const buf = Buffer.alloc(tris.length*27); let o = 0;
+    for (const {p, color} of tris) for (const v of p) {
+      v.forEach((c,k) => { buf.writeInt16LE(Math.round((c - origin[k])*500), o); o += 2; });
+      for (const c of color) buf[o++] = Math.max(0, Math.min(255, Math.round(c)));
+    }
+    return buf.toString('base64');
+  };
+  const all = t.map(f => ({...f, p: move(f.p)})), wheels = all.filter(f => f.node.startsWith('wheel'));
+  out[name] = pack(all.filter(f => !f.node.startsWith('wheel')), [0,0,0]);
+  out[name+'wheels'] = [...new Set(wheels.map(f => f.node))].map(node => {
+    const part = wheels.filter(f => f.node === node), c = bounds(part);
+    const at = c.lo.map((v,k) => (v + c.hi[k])/2);
+    return {at: at.map(v => +v.toFixed(3)), front: node.includes('front'), mesh: pack(part, at)};
+  });
+  console.log(name, all.length, 'triangles', out[name+'wheels'].length, 'wheels');
+}
 const lp = n => `${L}/${n}.glb`, kn = n => `${K}/${n}.glb`;
 const cars = [['race_car','#ffd21f'], ['race_car_future','#e8483a'], ['race_car','#3a8ee8'],
               ['sedan_sports','#b35be0'], ['race_car_future','#ff8a2a'], ['hatchback_sports','#2fd0c0']];
-for (const [i, [m, color]] of cars.entries()) await bake('car'+i, lp(m), {length: 4.4, color});
+for (const [i, [m, color]] of cars.entries()) await bakeCar('car'+i, lp(m), color);
 await bake('pine', lp('tree_pine'), {height: 7.5});
 await bake('oak', lp('tree_oak'), {height: 6});
 await bake('fat', lp('tree_fat'), {height: 5.5});

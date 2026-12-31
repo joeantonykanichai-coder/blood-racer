@@ -32,7 +32,7 @@ export async function load(file) {
           const x = Math.min(w-1, Math.floor(((t[0]%1)+1)%1*w)), y = Math.min(h-1, Math.floor(((t[1]%1)+1)%1*h));
           color = [0,1,2].map(c => Math.round(img.data[(y*w+x)*4+c] * srgb(factor[c]) / 255));
         }
-        tris.push({p, color});
+        tris.push({p, color, node: node.getName()});
       }
     }
   }

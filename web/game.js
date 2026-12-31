@@ -139,7 +139,7 @@ function start() {
   track = loadTrack(opt.track);
   handle = W.racer_new(opt.track, opt.laps, opt.skill, opt.tyre, opt.wing, opt.items);
   if (!handle) { quit(); return; }
-  menu.hidden = true; mode = 'race'; acc = 0; saved = false; engineMode = 1; pitTyre = opt.tyre; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
+  menu.hidden = true; mode = 'race'; acc = 0; saved = false; shake = 0; pickedAt = -10; for (const p of pool) p.life = 0; engineMode = 1; pitTyre = opt.tyre; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
   W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 304);
   prevSnap = snap.slice(); camYaw = snap[10];
 }
@@ -184,16 +184,26 @@ float noise(vec2 q) {
 const vec3 SUN = vec3(0.507, 0.700, 0.502);
 const vec3 HAZE = vec3(0.70, 0.79, 0.88);`;
 const PLACE = `
-attribute vec3 p, c, n; attribute float k; uniform vec4 m; uniform float lift;
+attribute vec3 p, c, n; attribute float k; uniform vec4 m, pose; uniform vec3 part; uniform float lift;
 vec3 turn(vec3 q) { return vec3(q.x*m.z - q.z*m.w, q.y, q.x*m.w + q.z*m.z); }
-vec3 world() { return turn(p) + vec3(m.x, lift, m.y); }`;
+// pose = wheel spin, wheel steer, body roll, body pitch
+vec3 spun(vec3 q) {
+  float a = cos(pose.x), b = sin(pose.x), e = cos(pose.y), f = sin(pose.y);
+  q = vec3(q.x*a + q.y*b, q.y*a - q.x*b, q.z);
+  return vec3(q.x*e - q.z*f, q.y, q.x*f + q.z*e);
+}
+vec3 world() {
+  vec3 q = spun(p) + part;
+  q.y += q.z*pose.z + q.x*pose.w;
+  return turn(q) + vec3(m.x, lift, m.y);
+}`;
 
 const lit = program(PLACE + `
 uniform mat4 vp; varying vec3 col, nor, pos; varying float mat_;
-void main() { pos = world(); nor = turn(n); col = c; mat_ = k; gl_Position = vp * vec4(pos, 1.0); }`,
+void main() { pos = world(); nor = turn(spun(n)); col = c; mat_ = k; gl_Position = vp * vec4(pos, 1.0); }`,
 HEAD + NOISE + `
 varying vec3 col, nor, pos; varying float mat_;
-uniform vec3 eye, lightR, lightU, centre; uniform float radius, shadowOn; uniform sampler2D shadowMap;
+uniform vec3 eye, lightR, lightU, centre; uniform float radius, shadowOn, time; uniform sampler2D shadowMap;
 float shadowAt(vec2 uv, float d) {
   return step(d, dot(texture2D(shadowMap, uv), vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)));
 }
@@ -213,7 +223,24 @@ float sunlight() {
 void main() {
   vec3 view = eye - pos; float dist = length(view); view /= dist;
   float haze = 1.0 - exp(-max(dist - 40.0, 0.0) * 0.0032);
-  if (mat_ > 6.5) {          // shield bubble and shockwave ring
+  if (mat_ > 8.5) {          // energy shield: hexagon cells with a travelling shimmer (colour = direction)
+    vec2 h = vec2(atan(col.z, col.x)*3.3, col.y*4.6);
+    vec2 r = vec2(1.0, 1.732), a = mod(h, r) - r*0.5, b = mod(h - r*0.5, r) - r*0.5;
+    vec2 cell = dot(a,a) < dot(b,b) ? a : b;
+    cell = abs(cell);
+    float edge = smoothstep(0.40, 0.50, max(cell.x, dot(cell, vec2(0.5, 0.866))));
+    float rim = 1.0 - abs(dot(normalize(nor), view));
+    float wave = pow(0.5 + 0.5*sin(col.y*7.0 - time*7.0), 6.0);
+    gl_FragColor = vec4(mix(vec3(0.25, 0.75, 1.0), vec3(0.85, 1.0, 1.0), edge), 0.07 + 0.5*rim*rim + edge*(0.35 + 0.5*wave)); return;
+  }
+  if (mat_ > 7.5) {          // oil: near black with a wet rainbow sheen
+    float s = sin(pos.x*1.9 + sin(pos.z*2.3 + time)*1.7) * sin(pos.z*1.4 - time*0.4);
+    vec3 sheen = 0.5 + 0.5*cos(6.283*(s*0.7 + vec3(0.0, 0.33, 0.67)));
+    float shine = pow(max(dot(reflect(-view, vec3(0,1,0)), SUN), 0.0), 24.0);
+    vec3 oilc = vec3(0.015, 0.012, 0.025) + sheen*0.16*smoothstep(0.1, 0.9, s*s*2.0) + shine*0.8;
+    gl_FragColor = vec4(mix(oilc, HAZE, haze), 0.96); return;
+  }
+  if (mat_ > 6.5) {          // glass item boxes and shockwave
     float rim = 1.0 - abs(dot(normalize(nor), view));
     gl_FragColor = vec4(col, 0.16 + 0.55*rim*rim); return;
   }
@@ -276,7 +303,7 @@ void main() {
   gl_FragColor = vec4(rgb, 1.0);
 }`);
 const uni = (p, ...names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
-const U = uni(lit, 'vp','m','lift','eye','lightR','lightU','centre','radius','shadowOn','shadowMap');
+const U = uni(lit, 'vp','m','lift','pose','part','time','eye','lightR','lightU','centre','radius','shadowOn','shadowMap');
 const C = uni(caster, 'm','lightR','lightU','centre','radius','sunDir');
 const S = uni(sky, 'fwd','right','up','lens');
 const skyBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
@@ -314,8 +341,12 @@ function mesh(data) {
   return {buf, n: data.length/STRIDE};
 }
 let modelAt = U.m;
-function draw(m, x = 0, z = 0, cos = 1, sin = 0, lift = 0) {
-  if (modelAt === U.m) gl.uniform1f(U.lift, lift);
+const STILL = [0,0,0,0], ORIGIN = [0,0,0];
+function draw(m, x = 0, z = 0, cos = 1, sin = 0, lift = 0, pose, part) {
+  if (modelAt === U.m) {
+    gl.uniform1f(U.lift, lift);
+    gl.uniform4fv(U.pose, pose || STILL); gl.uniform3fv(U.part, part || ORIGIN);
+  }
   gl.uniform4f(modelAt, x, z, cos, sin); gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
   attributes(); gl.drawArrays(gl.TRIANGLES, 0, m.n);
 }
@@ -350,14 +381,20 @@ function castShadows() {
 }
 // CC0 models from models.js: int16 position (x500) and rgb per vertex, unpacked once
 const models = {};
-for (const [name, b64] of Object.entries(window.MODELS)) {
+function unpack(b64) {
   const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0)), d = new DataView(b.buffer), a = new Float32Array(b.length/9*6);
   for (let o = 0, i = 0; o < b.length; o += 9, i += 6) {
     for (let k = 0; k < 3; k++) { a[i+k] = d.getInt16(o+2*k, true)/500; a[i+3+k] = b[o+6+k]/255; }
   }
-  models[name] = a;
+  return a;
 }
-const cars = [0,1,2,3,4,5].map(i => { const a = []; put(a, 'car'+i, 0, 0); for (let o = 9; o < a.length; o += STRIDE) a[o] = 3; return mesh(a); });
+for (const [name, v] of Object.entries(window.MODELS)) if (typeof v === 'string') models[name] = unpack(v);
+const painted = data => { const a = [];
+  for (let i = 0; i < data.length; i += 6) a.push(data[i], data[i+1], data[i+2], data[i+3], data[i+4], data[i+5], 0, 1, 0, 3);
+  return mesh(a); };
+const cars = [0,1,2,3,4,5].map(i => painted(models['car'+i]));
+const wheels = [0,1,2,3,4,5].map(i => window.MODELS['car'+i+'wheels'].map(w => ({at:w.at, front:w.front, mesh:painted(unpack(w.mesh))})));
+const anim = [0,1,2,3,4,5].map(() => ({spin:0, roll:0, pitch:0, speed:0}));
 const blob = (() => { const a = [];
   for (const [u, v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) a.push(u*3 - .25, .07, v*1.7 + .1, u, v, 0, 0, 1, 0, 6);
   return mesh(a); })();
@@ -369,7 +406,6 @@ function put(a, name, x, z, dx = 1, dz = 0, sx = 1, sy = 1, sz = 1, y = 0) {
     a.push(x + px*dx - pz*dz, y + m[i+1]*sy, z + px*dz + pz*dx, m[i+3], m[i+4], m[i+5], 0, 1, 0, 0);
   }
 }
-const flame = (() => { const a = []; quad(a, [-2,.45,-.6], [-4.4,.65,0], [-2,.85,.6], [-2,.65,0], '#ff7a18'); return mesh(a); })();
 
 function scenery(a, nrm) {
   const P = track.pts, n = P.length, wall = track.wall, used = [];
@@ -441,11 +477,14 @@ function buildWorld() {
     strip(i, -(half - 2.5), -(half - 2.9), .055, '#ffffff');
   }
   for (const p of track.pads) {
-    for (let k = 0; k < 12; k++) {
-      const t0 = k*Math.PI/6, t1 = (k+1)*Math.PI/6;
-      quad(a, [p[0],.05,p[1]], [p[0]+3*Math.cos(t0),.05,p[1]+3*Math.sin(t0)],
-              [p[0]+3*Math.cos(t1),.05,p[1]+3*Math.sin(t1)], [p[0],.05,p[1]], '#20d8e8');
-    }
+    // boost pad: a dark plate with three glowing arrows pointing the way
+    let m = 0;
+    for (let q = 1; q < n; q++) if (Math.hypot(P[q][0]-p[0], P[q][1]-p[1]) < Math.hypot(P[m][0]-p[0], P[m][1]-p[1])) m = q;
+    const fx = nrm[m][1], fz = -nrm[m][0];
+    const at = (u, v, y) => [p[0] + fx*u - fz*v, y, p[1] + fz*u + fx*v];
+    quad(a, at(-3.6,-2.4,.04), at(3.6,-2.4,.04), at(3.6,2.4,.04), at(-3.6,2.4,.04), '#14323c');
+    for (const u of [-2.6, -.4, 1.8]) for (const side of [-1, 1])
+      quad(a, at(u,side*2,.07), at(u+1.6,0,.07), at(u+.7,0,.07), at(u-.9,side*2,.07), '#20d8e8');
   }
   const tiles = new Map();
   for (let i = 0; i < a.length; i += 3*STRIDE) {
@@ -492,7 +531,7 @@ function camera(ex, ey, ez, tx, ty, tz, fov) {
   gl.disable(gl.DEPTH_TEST); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
   gl.useProgram(lit); gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3f(U.eye, ex, ey, ez);
   gl.uniform3fv(U.lightR, lr); gl.uniform3fv(U.lightU, lu); gl.uniform3fv(U.centre, centre);
-  gl.uniform1f(U.radius, radius); gl.uniform1i(U.shadowMap, 0);
+  gl.uniform1f(U.radius, radius); gl.uniform1i(U.shadowMap, 0); gl.uniform1f(U.time, performance.now()/1000 % 1000);
   gl.uniform1f(U.shadowOn, canShadow && quality < 2 ? 1 : 0);
 }
 
@@ -515,48 +554,122 @@ function watchSpeed(dt) {
   if (slow/frames > .022) { quality++; resize(); }
   slow = frames = 0;
 }
-// tyre smoke: a small fixed pool of puffs drawn on the 2D layer
-const puffs = Array.from({length:60}, () => ({life:0, x:0, y:0, z:0}));
-let puffNext = 0;
-function puff(x, z) {
-  const p = puffs[puffNext++ % puffs.length];
-  p.life = 1; p.x = x + Math.random() - .5; p.z = z + Math.random() - .5; p.y = .3;
-}
-function drawSmoke(dt) {
-  for (const p of puffs) {
-    if (p.life <= 0) continue;
-    p.life -= dt*1.6; p.y += dt*1.5;
-    const w = vp[3]*p.x + vp[7]*p.y + vp[11]*p.z + vp[15];
-    if (w < 3 || p.life <= 0) continue;
-    const x = (vp[0]*p.x + vp[4]*p.y + vp[8]*p.z + vp[12])/w, y = (vp[1]*p.x + vp[5]*p.y + vp[9]*p.z + vp[13])/w;
-    g.fillStyle = `rgba(225,225,230,${.22*p.life})`; g.beginPath();
-    g.arc((x+1)*vw/2, (1-y)*vh/2, Math.min(70, (1.7 - p.life)*vh/w*.8), 0, 7); g.fill();
-  }
-}
-
 const flat = (pts, color, k) => { const c = rgb(color), a = []; for (const p of pts) a.push(p[0], p[1], p[2], c[0], c[1], c[2], 0, 1, 0, k); return mesh(a); };
-const crate = (() => { const a = [], v = (x, y, z) => [x*.9, y*.9, z*.9];
-  quad(a, v(-1,1,-1), v(1,1,-1), v(1,1,1), v(-1,1,1), '#ffd21f'); quad(a, v(-1,-1,-1), v(1,-1,-1), v(1,-1,1), v(-1,-1,1), '#ffd21f');
-  quad(a, v(-1,-1,-1), v(1,-1,-1), v(1,1,-1), v(-1,1,-1), '#ff4fa0'); quad(a, v(-1,-1,1), v(1,-1,1), v(1,1,1), v(-1,1,1), '#ff4fa0');
-  quad(a, v(-1,-1,-1), v(-1,-1,1), v(-1,1,1), v(-1,1,-1), '#20d8e8'); quad(a, v(1,-1,-1), v(1,-1,1), v(1,1,1), v(1,1,-1), '#20d8e8');
-  for (let o = 9; o < a.length; o += STRIDE) a[o] = 4;
+const tri = (a, p, q, r, color, k) => { const c = rgb(color); for (const v of [p,q,r]) a.push(v[0], v[1], v[2], c[0], c[1], c[2], 0, 1, 0, k); };
+function slab(a, x0, x1, y0, y1, z0, z1, color, k) {
+  const c = [[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]];
+  for (const [i,j,l,m] of [[0,1,2,3],[4,5,6,7],[0,1,5,4],[3,2,6,7],[0,3,7,4],[1,2,6,5]]) { tri(a, c[i], c[j], c[l], color, k); tri(a, c[i], c[l], c[m], color, k); }
+}
+// item box: a glowing question mark inside a glass cube with bright edges
+const mark = (() => { const a = [];
+  const bits = [[-.45,-.2,.3,.55], [-.45,.45,.5,.75], [.2,.45,.1,.55], [-.12,.45,-.05,.18], [-.12,.13,-.3,-.05], [-.12,.13,-.7,-.45]];
+  for (const [u0,u1,v0,v1] of bits) { slab(a, u0, u1, v0, v1, -.09, .09, '#ffd21f', 4); }
   return mesh(a); })();
+const cubeEdges = (() => { const a = [];
+  for (const s of [-1, 1]) for (const t of [-1, 1]) {
+    slab(a, -1.05, 1.05, s*1.0-.05, s*1.0+.05, t*1.0-.05, t*1.0+.05, '#ffffff', 4);
+    slab(a, s*1.0-.05, s*1.0+.05, -1.05, 1.05, t*1.0-.05, t*1.0+.05, '#ffffff', 4);
+    slab(a, s*1.0-.05, s*1.0+.05, t*1.0-.05, t*1.0+.05, -1.05, 1.05, '#ffffff', 4);
+  }
+  return mesh(a); })();
+const glass = (() => { const a = []; slab(a, -1, 1, -1, 1, -1, 1, '#38c8ff', 7); return mesh(a); })();
 const disc = (r0, r1, y) => { const pts = [];
-  for (let i = 0; i < 20; i++) { const a = i*Math.PI/10, b = (i+1)*Math.PI/10, P = (r, t) => [r*Math.cos(t), y, r*Math.sin(t)];
+  for (let i = 0; i < 24; i++) { const a = i*Math.PI/12, b = (i+1)*Math.PI/12, P = (r, t) => [r*Math.cos(t), y, r*Math.sin(t)];
     pts.push(P(r0,a), P(r1,a), P(r1,b), P(r0,a), P(r1,b), P(r0,b)); }
   return pts; };
-const oil = flat(disc(0, 2.2, .08), '#000000', 5);
-const ring = flat(disc(.86, 1, .6), '#8fe8ff', 7);
-const bubble = (() => { const pts = [], P = (i, j) => { const a = i*Math.PI/7, b = j*Math.PI/8;
-    return [3*Math.sin(b)*Math.cos(a), .8 + 1.9*Math.cos(b), 2.1*Math.sin(b)*Math.sin(a)]; };
-  for (let i = 0; i < 14; i++) for (let j = 0; j < 8; j++) pts.push(P(i,j), P(i+1,j), P(i+1,j+1), P(i,j), P(i+1,j+1), P(i,j+1));
-  return flat(pts, '#5fd0ff', 7); })();
-const missile = (() => { const a = [], nose = [1.8, 1, 0];
-  for (const [y, z, y2, z2, c] of [[1.35,-.35,1.35,.35,'#e8483a'], [1.35,.35,.65,.35,'#ffffff'], [.65,.35,.65,-.35,'#e8483a'], [.65,-.35,1.35,-.35,'#ffffff']]) {
-    quad(a, [-1.2,y,z], [.9,y,z], [.9,y2,z2], [-1.2,y2,z2], c); quad(a, [.9,y,z], nose, nose, [.9,y2,z2], '#222222');
-  }
-  quad(a, [-1.2,.8,0], [-2.8,1,0], [-1.2,1.2,0], [-1.2,1,0], '#ff7a18');
+// oil: an uneven puddle with a few splashed drops
+const oil = (() => { const a = [];
+  const pool = (cx, cz, r, seed) => {
+    const P = i => { const t = i*Math.PI/12, w = r*(1 + .28*Math.sin(i%24*2.1 + seed) + .16*Math.sin(i%24*5.3 + seed*3));
+      return [cx + w*Math.cos(t), .08, cz + w*Math.sin(t)]; };
+    for (let i = 0; i < 24; i++) tri(a, [cx,.085,cz], P(i), P(i+1), '#000000', 8);
+  };
+  pool(0, 0, 2.1, 1); pool(2.6, .9, .45, 4); pool(-2.2, -1.6, .6, 7); pool(.6, -2.7, .35, 2); pool(-2.7, 1.1, .3, 9);
   return mesh(a); })();
+const ring = flat(disc(.86, 1, .6), '#8fe8ff', 7);
+const dome = (() => { const pts = [], P = (i, j) => { const a = i*Math.PI/12, b = j*Math.PI/12; return [Math.sin(b)*Math.cos(a), 3.4*Math.cos(b), Math.sin(b)*Math.sin(a)]; };
+  for (let i = 0; i < 24; i++) for (let j = 2; j < 6; j++) pts.push(P(i,j), P(i+1,j), P(i+1,j+1), P(i,j), P(i+1,j+1), P(i,j+1));
+  return flat(pts, '#7fdcff', 7); })();
+const bubble = (() => { const a = [], U2 = (i, j) => { const t = i*Math.PI/9, b = j*Math.PI/10; return [Math.sin(b)*Math.cos(t), Math.cos(b), Math.sin(b)*Math.sin(t)]; };
+  for (let i = 0; i < 18; i++) for (let j = 0; j < 10; j++) for (const d of [U2(i,j), U2(i+1,j), U2(i+1,j+1), U2(i,j), U2(i+1,j+1), U2(i,j+1)])
+    a.push(d[0]*3.1, .9 + d[1]*2, d[2]*2.2, d[0], d[1], d[2], d[0], d[1], d[2], 9);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(a), gl.STATIC_DRAW);
+  return {buf, n:a.length/STRIDE}; })();
+// rocket: round body, pointed nose, red band and four fins
+const missile = (() => { const a = [], N = 10, P = (x, r, i) => [x, 1 + r*Math.cos(i*2*Math.PI/N), r*Math.sin(i*2*Math.PI/N)];
+  const tube = (x0, r0, x1, r1, color) => { for (let i = 0; i < N; i++) { tri(a, P(x0,r0,i), P(x1,r1,i), P(x1,r1,i+1), color, 3); tri(a, P(x0,r0,i), P(x1,r1,i+1), P(x0,r0,i+1), color, 3); } };
+  tube(-1.3, .16, -1.1, .32, '#333333'); tube(-1.1, .36, .2, .36, '#eeeeee'); tube(.2, .37, .55, .37, '#e8483a');
+  tube(.55, .36, .9, .36, '#eeeeee'); tube(.9, .36, 1.45, .2, '#e8483a'); tube(1.45, .2, 1.75, 0, '#e8483a');
+  for (const [dy, dz] of [[1,0], [-1,0], [0,1], [0,-1]]) {
+    const at = (x, r) => [x, 1 + dy*r, dz*r];
+    tri(a, at(-1.1,.3), at(-.3,.34), at(-1.35,.95), '#e8483a', 3); tri(a, at(-1.1,.3), at(-1.35,.95), at(-1.45,.5), '#b9362b', 3);
+  }
+  return mesh(a); })();
+// exhaust flames: a few lengths that are swapped every frame to flicker
+const flames = [1.7, 2.4, 3.1].map(len => { const a = [];
+  for (const z of [-.45, .45]) for (const [r, l, color] of [[.3, len, '#ff5a10'], [.16, len*.6, '#ffe9a0']]) {
+    const tip = [-2.1 - l, .7, z];
+    for (const [dy, dz, ey, ez] of [[r,0,0,r], [0,r,-r,0], [-r,0,0,-r], [0,-r,r,0]]) tri(a, [-2.1, .7+dy, z+dz], [-2.1, .7+ey, z+ez], tip, color, 4);
+  }
+  return mesh(a); });
+// pit crew member: legs, body, helmet and an arm reaching towards +x
+const crew = (() => { const a = [];
+  slab(a, -.18, .18, 0, .8, -.25, -.05, '#1c2430', 0); slab(a, -.18, .18, 0, .8, .05, .25, '#1c2430', 0);
+  slab(a, -.22, .22, .8, 1.5, -.32, .32, '#d8432f', 0); slab(a, -.2, .24, 1.52, 1.95, -.22, .22, '#eeeeee', 3);
+  slab(a, .2, .26, 1.62, 1.82, -.18, .18, '#15202c', 3); slab(a, .2, .9, 1.05, 1.22, -.1, .1, '#d8432f', 0); slab(a, .85, 1.1, .95, 1.25, -.13, .13, '#777777', 3);
+  return mesh(a); })();
+
+// ---- particles: depth-tested soft points; "add" ones glow
+const dots = program(`attribute vec3 p; attribute vec4 c; attribute float k; uniform mat4 vp; uniform float scale; varying vec4 col;
+void main() { col = c; gl_Position = vp * vec4(p, 1.0); gl_PointSize = clamp(k*scale/gl_Position.w, 1.0, 96.0); }`,
+HEAD + `varying vec4 col; void main() {
+  float d = length(gl_PointCoord - 0.5)*2.0; if (d > 1.0) discard;
+  gl_FragColor = vec4(col.rgb, col.a * (1.0 - d*d)); }`);
+const D = uni(dots, 'vp', 'scale');
+const MAXP = 900, pool = Array.from({length:MAXP}, () => ({life:0})), packed = [new Float32Array(MAXP*8), new Float32Array(MAXP*8)];
+const dotBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, dotBuf); gl.bufferData(gl.ARRAY_BUFFER, MAXP*32, gl.DYNAMIC_DRAW);
+let nextP = 0;
+const rnd = v => (Math.random() - .5)*2*v;
+// look: [r, g, b, alpha, size, growth, life, gravity, glow]
+const LOOK = {
+  smoke:[.82,.82,.85,.35,.9,2.4,.8,-1.2,0], dust:[.45,.36,.2,.6,.6,1.6,.7,3,0], dark:[.18,.18,.2,.5,.8,2.2,1,-2,0],
+  fire:[1,.5,.1,.9,.9,-.6,.35,-1,1], blue:[.3,.65,1,.9,.6,-.8,.25,0,1], spark:[1,.8,.3,1,.22,0,.45,18,1],
+  shard:[.5,.9,1,1,.35,0,.7,14,1], glint:[1,1,.7,1,.3,-.2,.5,0,1],
+};
+function emit(kind, x, y, z, vx = 0, vy = 0, vz = 0, count = 1, spread = 0, jitter = .2, color) {
+  const l = LOOK[kind];
+  for (let i = 0; i < count; i++) {
+    const p = pool[nextP++ % MAXP], c = color || l;
+    p.x = x + rnd(jitter); p.y = y + rnd(jitter); p.z = z + rnd(jitter);
+    p.vx = vx + rnd(spread); p.vy = vy + rnd(spread); p.vz = vz + rnd(spread);
+    p.max = p.life = l[6]*(.7 + Math.random()*.6); p.size = l[4]; p.grow = l[5]; p.g = l[7]; p.add = l[8];
+    p.r = c[0]; p.gr = c[1]; p.b = c[2]; p.a = l[3];
+  }
+}
+const CONFETTI = [[1,.3,.4], [1,.82,.12], [.2,.85,.9], [.45,.9,.4], [.75,.45,1]];
+const confetti = (x, y, z, n, spread) => { for (let i = 0; i < n; i++) emit('shard', x, y, z, 0, 4, 0, 1, spread, 1, CONFETTI[i%5]); };
+function drawParticles(dt) {
+  const count = [0, 0];
+  for (const p of pool) {
+    if (p.life <= 0) continue;
+    p.life -= dt; if (p.life <= 0) continue;
+    p.vy -= p.g*dt; p.x += p.vx*dt; p.y += p.vy*dt; p.z += p.vz*dt; p.size = Math.max(.05, p.size + p.grow*dt);
+    if (p.y < .05) { p.y = .05; p.vy *= -.35; p.vx *= .8; p.vz *= .8; }
+    const t = p.add, i = count[t]++ * 8;
+    packed[t].set([p.x, p.y, p.z, p.r, p.gr, p.b, p.a*Math.min(1, p.life/p.max*1.8), p.size], i);
+  }
+  gl.useProgram(dots); gl.uniformMatrix4fv(D.vp, false, vp); gl.uniform1f(D.scale, glc.height/(2*Math.tan(fov/2)));
+  gl.bindBuffer(gl.ARRAY_BUFFER, dotBuf); gl.disableVertexAttribArray(2);
+  for (const [i, size, off] of [[0,3,0], [1,4,12], [3,1,28]]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, size, gl.FLOAT, false, 32, off); }
+  gl.enable(gl.BLEND); gl.depthMask(false);
+  for (const t of [0, 1]) {
+    if (!count[t]) continue;
+    gl.blendFunc(gl.SRC_ALPHA, t ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, packed[t].subarray(0, count[t]*8));
+    gl.drawArrays(gl.POINTS, 0, count[t]);
+  }
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.BLEND); gl.depthMask(true); gl.useProgram(lit);
+}
 
 const ITEMS = ['', 'ROCKET', 'OIL SLICK', 'SHIELD', 'TURBO', 'SHOCKWAVE'];
 const ICON_COLORS = ['', '#ff5a47', '#b9a6ff', '#5fd0ff', '#ffb020', '#8fe8ff'];
@@ -570,48 +683,159 @@ function beep(freq, to, len, type = 'square') {
   v.gain.setValueAtTime(.08, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
   o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t + len);
 }
+let shake = 0, pickedAt = -10;
+const jolt = (x, z, power) => { const d = Math.hypot(x - snap[8], z - snap[9]); shake = Math.max(shake, power*Math.max(0, 1 - d/45)); };
 // compares the last two states to trigger sounds and effects
 function events() {
   for (let i = 0; i < 6; i++) {
-    const o = 8+30*i, was = prevSnap[o+16], now = snap[o+16];
-    if (was === 5 && now === 0) rings.push({car:i, t:0});
+    const o = 8+30*i, x = snap[o], z = snap[o+1], was = prevSnap[o+16], now = snap[o+16];
+    if (was === 5 && now === 0) { rings.push({x, z, t:0}); jolt(x, z, 1); emit('glint', x, 1, z, 0, 3, 0, 60, 22, 1); if (i) beep(200, 60, .4, 'sawtooth'); }
+    if (was === 4 && now === 0) emit('blue', x, .8, z, 0, 1, 0, 40, 9, .6);
+    if (was === 3 && now === 0) emit('shard', x, 1.2, z, 0, 3, 0, 20, 5, 1.5);
+    if (prevSnap[o+17] > .1 && !snap[o+17]) emit('shard', x, 1.2, z, 0, 5, 0, 70, 11, 1.5);
+    if (!prevSnap[o+18] && snap[o+18]) { emit('dark', x, 1, z, 0, 2, 0, 14, 4, 1); jolt(x, z, .8); }
+    if (snap[o+24] > prevSnap[o+24] + .005) { emit('spark', x, .8, z, 0, 5, 0, 30, 9, .8); jolt(x, z, .7); if (!i) beep(150, 50, .2, 'sawtooth'); }
+    if (snap[o+27] > prevSnap[o+27]) { confetti(x, 1.5, z, 25, 4); if (!i) { say('GO GO GO!'); beep(600, 1200, .25); } }
     if (i) continue;
-    if (!was && now) { say(ITEMS[now] + '  -  press E'); beep(500, 1100, .18); }
+    if (!was && now) { say(ITEMS[now] + '  -  press E'); pickedAt = performance.now()/1000; }
     if (was && !now) beep([0,220,160,400,200,120][was], [0,900,80,800,900,40][was], .35, 'sawtooth');
     if (!prevSnap[o+18] && snap[o+18]) { say('SPUN OUT!'); beep(600, 60, .6, 'sawtooth'); }
     if (prevSnap[o+17] > .1 && !snap[o+17]) { say('SHIELD GONE'); beep(900, 300, .2); }
     if (prevSnap[o+19] <= 0 && snap[o+19] > 0) beep(250, 600, .15, 'triangle');
+    if (prevSnap[o+19] > 0 && snap[o+19] <= 0) { emit('dust', x, .2, z, 0, 1, 0, 16, 5, 1.2); anim[0].pitch = -.07; shake = Math.max(shake, .25); }
+  }
+  for (let i = 0; i < 12; i++) {     // item box taken: burst
+    const o = 188+3*i;
+    if (prevSnap[o+2] && !snap[o+2]) { confetti(snap[o], 1.5, snap[o+1], 30, 6); emit('glint', snap[o], 1.5, snap[o+1], 0, 2, 0, 16, 7); jolt(snap[o], snap[o+1], .15);
+      if (Math.hypot(snap[o]-snap[8], snap[o+1]-snap[9]) < 6) { beep(700, 1400, .12); setTimeout(() => beep(1000, 1900, .12), 90); } }
+  }
+  for (let i = 0; i < 8; i++) {      // rocket gone: explosion
+    const o = 272+4*i;
+    if (prevSnap[o+3] && !snap[o+3]) {
+      const x = prevSnap[o], z = prevSnap[o+1];
+      emit('fire', x, 1.2, z, 0, 3, 0, 45, 9, .8); emit('dark', x, 1.5, z, 0, 3, 0, 20, 4, 1); emit('spark', x, 1, z, 0, 7, 0, 40, 14);
+      rings.push({x, z, t:0}); jolt(x, z, 1.2); beep(180, 30, .6, 'sawtooth');
+    }
+  }
+}
+// per-frame animation of every car: wheels, body lean and the trails it leaves
+function animate(i, x, z, h, dt) {
+  const o = 8+30*i, v = snap[o+3], s = anim[i], c = Math.cos(h), sn = Math.sin(h);
+  const at = (f, r) => [x + c*f - sn*r, z + sn*f + c*r];
+  if (!dt) return;
+  s.spin = (s.spin + v*dt/.52) % (2*Math.PI);
+  const accel = (v - s.speed)/dt; s.speed = v;
+  const ease = 1 - Math.exp(-8*dt);
+  s.roll += (snap[o+15]*Math.min(v/45, 1)*(snap[o+6] ? .1 : .065) - s.roll)*ease;
+  s.pitch += (Math.max(-.045, Math.min(.04, accel*.0022)) - s.pitch)*ease;
+  if (v < 1) return;
+  const rate = dt*60;
+  for (const side of [-1.15, 1.15]) {
+    const [wx, wz] = at(-1.5, side);
+    if (snap[o+6] && Math.random() < .5*rate) emit('smoke', wx, .3, wz, 0, 1, 0, 1, 1);
+    if (snap[o+8] && v > 8 && Math.random() < .6*rate) emit('dust', wx, .2, wz, -c*3, 3, -sn*3, 1, 3);
+  }
+  const [ex, ez] = at(-2.5, 0);
+  if (snap[o+5] && Math.random() < rate) emit('fire', ex, .7, ez, -c*6, 0, -sn*6, 2, 1.5);
+  if (snap[o+25] === 2 && Math.random() < .5*rate) emit('glint', ex, 1.3, ez, 0, 0, 0, 1, .5, 1);
+  if ((snap[o+23] > .92 || snap[o+24] > .55) && Math.random() < .35*rate) emit('dark', ex, 1, ez, 0, 2, 0, 1, 1);
+  for (let j = i+1; j < 6; j++) {    // sparks where two cars touch
+    const q = 8+30*j, d = Math.hypot(snap[q]-x, snap[q+1]-z);
+    if (d < 3.3 && Math.random() < .5*rate) emit('spark', (x+snap[q])/2, .7, (z+snap[q+1])/2, 0, 4, 0, 3, 6);
   }
 }
 const heightOf = o => snap[o+19] > 0 ? Math.sin(snap[o+19]*Math.PI)*2.2 : 0;
 
 function drawItems(dt) {
   const t = performance.now()/1000;
+  const boxes = [];
   for (let i = 0; i < 12; i++) {
     const o = 188+3*i;
-    if (snap[o+2]) draw(crate, snap[o], snap[o+1], Math.cos(t*2+i), Math.sin(t*2+i), 1.5 + Math.sin(t*3+i)*.25);
+    if (!snap[o+2]) continue;
+    const at = [snap[o], snap[o+1], Math.cos(t*1.8+i), Math.sin(t*1.8+i), 1.7 + Math.sin(t*3+i)*.28];
+    // the mark always faces the camera so it never reads backwards
+    draw(mark, at[0], at[1], -Math.sin(camYaw), Math.cos(camYaw), at[4]); draw(cubeEdges, ...at); boxes.push(at);
+    if (dt && Math.random() < .06) emit('glint', snap[o], 1.7, snap[o+1], 0, .8, 0, 1, .4, 1.3);
   }
   for (let i = 0; i < 8; i++) {
     const o = 272+4*i;
-    if (snap[o+3]) { draw(missile, snap[o], snap[o+1], Math.cos(snap[o+2]), Math.sin(snap[o+2])); if (Math.random() < .7) puff(snap[o], snap[o+1]); }
+    if (!snap[o+3]) continue;
+    const c = Math.cos(snap[o+2]), s = Math.sin(snap[o+2]), x = snap[o], z = snap[o+1];
+    draw(missile, x, z, c, s);
+    if (dt) { emit('fire', x - c*1.7, 1, z - s*1.7, -c*8, 0, -s*8, 3, 1); emit('smoke', x - c*2.6, 1, z - s*2.6, 0, .6, 0, 1, .8); }
   }
   gl.enable(gl.BLEND); gl.depthMask(false);
-  for (let i = 0; i < 16; i++) { const o = 224+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1]); }
+  for (let i = 0; i < 16; i++) { const o = 224+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1], Math.cos(i*2.4), Math.sin(i*2.4)); }
+  for (const at of boxes) draw(glass, ...at);
   for (let i = 0; i < 6; i++) {
-    const o = 8+30*i;
-    if (snap[o+17] > 0 && !(i === 0 && firstPerson)) draw(bubble, i ? snap[o] : view3[0], i ? snap[o+1] : view3[1], Math.cos(snap[o+2]), Math.sin(snap[o+2]), heightOf(o));
+    const o = 8+30*i, left = snap[o+17];
+    // the shield flickers during its last second and a half
+    if (left <= 0 || (i === 0 && firstPerson) || (left < 1.5 && Math.floor(t*12) % 2)) continue;
+    const pulse = 1 + Math.sin(t*6 + i)*.035, ch = snap[o+2];
+    draw(bubble, i ? snap[o] : view3[0], i ? snap[o+1] : view3[1], Math.cos(ch)*pulse, Math.sin(ch)*pulse, heightOf(o));
   }
   for (let i = rings.length-1; i >= 0; i--) {
-    const r = rings[i], o = 8+30*r.car, size = 2 + r.t*40;
+    const r = rings[i], size = 2 + r.t*38;
     r.t += dt;
-    if (r.t > .4) rings.splice(i, 1); else draw(ring, snap[o], snap[o+1], size, 0);
+    if (r.t > .45) { rings.splice(i, 1); continue; }
+    draw(ring, r.x, r.z, size, 0); draw(ring, r.x, r.z, size*.7, 0, .5);
+    if (r.t < .25) draw(dome, r.x, r.z, size*.8, 0);
   }
   gl.disable(gl.BLEND); gl.depthMask(true);
 }
+// drawn icons for the item slot
+function icon(kind, x, y, r) {
+  g.save(); g.translate(x, y); g.scale(r/20, r/20); g.lineJoin = g.lineCap = 'round';
+  const path = (pts, fill) => { g.beginPath(); pts.forEach(([a,b], i) => i ? g.lineTo(a,b) : g.moveTo(a,b)); g.closePath(); g.fillStyle = fill; g.fill(); };
+  if (kind === 1) {
+    g.rotate(Math.PI/4);
+    path([[-4,8], [0,19], [4,8]], '#ff9a1f'); path([[-6,2], [-12,12], [-5,9]], '#e8483a'); path([[6,2], [12,12], [5,9]], '#e8483a');
+    path([[-6,9], [-6,-7], [0,-17], [6,-7], [6,9]], '#f2f2f2'); path([[-6,-7], [0,-17], [6,-7]], '#e8483a');
+    g.fillStyle = '#38a8ff'; g.beginPath(); g.arc(0, -3, 3, 0, 7); g.fill();
+  } else if (kind === 2) {
+    g.fillStyle = '#17121f'; g.strokeStyle = '#b9a6ff'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(0,-17); g.bezierCurveTo(5,-8, 13,0, 13,6); g.arc(0, 6, 13, 0, Math.PI); g.bezierCurveTo(-13,0, -5,-8, 0,-17); g.fill(); g.stroke();
+    g.fillStyle = '#d9ccff'; g.beginPath(); g.ellipse(-5, 6, 2.5, 5, .4, 0, 7); g.fill();
+  } else if (kind === 3) {
+    path([[0,-17], [15,-11], [13,6], [0,17], [-13,6], [-15,-11]], '#2b8fd6'); path([[0,-11], [9,-7], [8,4], [0,11]], '#8fe0ff');
+  } else if (kind === 4) {
+    path([[4,-18], [-10,3], [-1,3], [-5,18], [11,-4], [2,-4]], '#ffd21f');
+  } else {
+    g.strokeStyle = '#8fe8ff';
+    for (const [rad, w] of [[5,4], [11,3], [17,2]]) { g.lineWidth = w; g.beginPath(); g.arc(0, 0, rad, 0, 7); g.stroke(); }
+  }
+  g.restore();
+}
+// streaks at the screen edges while boosting or on DRS
+function speedLines() {
+  const power = snap[8+5] ? 1 : snap[8+25] === 2 ? .5 : snap[8+3] > 52 ? .4 : 0;
+  if (!power) return;
+  g.strokeStyle = `rgba(235,245,255,${.35*power})`; g.lineWidth = 2; g.beginPath();
+  const R = Math.hypot(vw, vh)/2;
+  for (let i = 0; i < 26*power; i++) {
+    const a = Math.random()*Math.PI*2, r = R*(.55 + Math.random()*.35), len = R*.18*Math.random();
+    g.moveTo(vw/2 + Math.cos(a)*r, vh/2 + Math.sin(a)*r); g.lineTo(vw/2 + Math.cos(a)*(r+len), vh/2 + Math.sin(a)*(r+len));
+  }
+  g.stroke();
+}
+// five red lights, then lights out
+function startLights(left) {
+  const n = Math.min(5, Math.floor((3 - left)/.55) + 1), r = Math.min(22, vw/30), y = vh*.22;
+  g.fillStyle = '#111418'; g.fillRect(vw/2 - r*13, y - r*1.7, r*26, r*3.4);
+  for (let i = 0; i < 5; i++) {
+    const x = vw/2 + (i-2)*r*5;
+    g.fillStyle = i < n ? 'rgba(255,40,30,.3)' : 'rgba(0,0,0,0)'; g.beginPath(); g.arc(x, y, r*1.8, 0, 7); g.fill();
+    g.fillStyle = i < n ? '#ff2a1a' : '#3a2020'; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+  }
+}
 function powerHud(dt) {
   const item = snap[8+16], y = firstPerson ? 66 : vh - 100;
-  g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(vw/2 - 100, y - 24, 200, 34);
-  text(item ? `[E] ${ITEMS[item]}` : 'no item', vw/2, y, item ? 18 : 14, 'center', item ? ICON_COLORS[item] : '#bbbbbb');
+  const age = performance.now()/1000 - pickedAt, rolling = item && age < .8;
+  const shown = rolling ? 1 + Math.floor(age*14) % 5 : item, pop = item && age < 1.1 ? 1 + Math.max(0, .35 - Math.abs(age - .85))*1.2 : 1;
+  const ix = vw/2 + Math.min(260, vw*.4)/2 + 46, iy = firstPerson ? 46 : vh - 42;
+  g.fillStyle = 'rgba(0,0,0,.5)'; g.beginPath(); g.arc(ix, iy, 30*pop, 0, 7); g.fill();
+  g.lineWidth = 3; g.strokeStyle = item ? ICON_COLORS[shown] : '#555555'; g.stroke();
+  if (item) { icon(shown, ix, iy, 20*pop); if (!rolling) text(`[E] ${ITEMS[item]}`, ix, firstPerson ? iy + 48 : iy - 38, 14, 'center', ICON_COLORS[item]); }
   if (snap[8+19] < 0) text('SLIPSTREAM', vw/2, vh*.43, 20, 'center', '#8fe8ff');
   if (snap[8+17] > 0) text(`SHIELD ${Math.ceil(snap[8+17])}`, 18, 150, 18, 'left', '#5fd0ff');
   noteTime -= dt;
@@ -667,28 +891,44 @@ function scene(dt) {
   fov += ((1.05 + Math.min(speed,60)*.0045 + (snap[13] ? .12 : 0)) - fov) * (1 - Math.exp(-5*dt));
   const c = Math.cos(camYaw), s = Math.sin(camYaw);
   const jump = heightOf(8);
-  if (firstPerson) camera(x + c*.3, 1.75 + jump, z + s*.3, x + c*20, 1.2 + jump*.6, z + s*20, fov);
-  else camera(x - c*9.5, 4.6, z - s*9.5, x + c*7, .8, z + s*7, fov);
+  shake *= Math.exp(-5*dt);
+  const sx = rnd(shake*.6), sy = rnd(shake*.45);
+  if (firstPerson) camera(x + c*.3 - s*sx*.3, 1.75 + jump + sy*.3, z + s*.3 + c*sx*.3, x + c*20 - s*sx, 1.2 + jump*.6 + sy, z + s*20 + c*sx, fov);
+  else camera(x - c*9.5 - s*sx, 4.6 + sy, z - s*9.5 + c*sx, x + c*7, .8, z + s*7, fov);
   drawWorld(x + c*150, z + s*150, 420);
   gl.enable(gl.BLEND); gl.depthMask(false);
   if (skidCount) draw({buf:skidBuf, n:skidCount*6});
   for (let i = 0; i < 6; i++) { const o = 8+30*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
   gl.disable(gl.BLEND); gl.depthMask(true);
+  const live = mode === 'race' || mode === 'done' ? dt : 0;
   for (let i = 0; i < 6; i++) {
     const o = 8+30*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
     const ch = i ? snap[o+2] : h;
     if (snap[o+6] && mode === 'race') {
       const w = [cx - Math.cos(ch)*1.4, cz - Math.sin(ch)*1.4];
       if (prevWheel[i]) addSkid(prevWheel[i], w);
-      if (dt > 0 && Math.random() < .6) puff(w[0], w[1]);
       prevWheel[i] = w;
     } else prevWheel[i] = null;
-    if (i === 0 && firstPerson) continue;
-    const turn = ch + snap[o+18]*11, up = heightOf(o);
-    draw(cars[i], cx, cz, Math.cos(turn), Math.sin(turn), up);
-    if (snap[o+5]) draw(flame, cx, cz, Math.cos(turn), Math.sin(turn), up);
+    if (i === 0 && firstPerson) { animate(i, cx, cz, ch, live); continue; }
+    const turn = ch + snap[o+18]*11, stopped = snap[o+26] > 0;
+    animate(i, cx, cz, turn, live);
+    const rough = snap[o+8] && snap[o+3] > 8 ? Math.random()*.07 : snap[o+3] > 20 ? Math.random()*.012 : 0;
+    const up = heightOf(o) + (stopped ? .3 : 0) + rough, c2 = Math.cos(turn), s2 = Math.sin(turn), s = anim[i];
+    draw(cars[i], cx, cz, c2, s2, up, [0, 0, s.roll, s.pitch]);
+    for (const w of wheels[i]) draw(w.mesh, cx, cz, c2, s2, up, [s.spin, w.front ? snap[o+15]*.45 : 0, 0, 0], w.at);
+    if (snap[o+5]) draw(flames[Math.floor(Math.random()*3)], cx, cz, c2, s2, up, [0, 0, s.roll, s.pitch]);
+    if (stopped) {   // crew swarm the car while it is jacked up
+      const t = performance.now()/90;
+      for (const [f, r] of [[1.4,1], [1.4,-1], [-1.4,1], [-1.4,-1]]) {
+        const bob = Math.sin(t + f + r)*.12, px = cx + c2*f - s2*r*(2.3 + bob), pz = cz + s2*f + c2*r*(2.3 + bob);
+        draw(crew, px, pz, s2*r, -c2*r, Math.abs(bob)*.4);
+        if (Math.random() < .25) emit('spark', cx + c2*f - s2*r*1.3, .5, cz + s2*f + c2*r*1.3, -s2*r*3, 2, c2*r*3, 2, 3);
+      }
+    }
   }
-  drawItems(mode === 'race' ? dt : 0);
+  drawItems(live);
+  drawParticles(live);
+  if (mode === 'done' && Math.random() < .5) confetti(x + rnd(12), 9, z + rnd(12), 3, 3);
 }
 function cockpit() {
   const w = vw, h = vh, r = Math.min(w, h)*.2;
@@ -745,7 +985,7 @@ function hud() {
     g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+30*i], snap[9+30*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
   }
   g.restore();
-  if (snap[0] === 0) text(String(Math.ceil(snap[1])), vw/2, vh*0.35, 110, 'center', '#ffd21f');
+  if (snap[0] === 0) startLights(snap[1]);
   else if (snap[2] < 0.9) text('GO!', vw/2, vh*0.35, 110, 'center', '#5dff6a');
 }
 
@@ -775,7 +1015,7 @@ function frame(now) {
   }
   scene(dt);
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, vw, vh);
-  if (snap) drawSmoke(mode === 'race' ? dt : 0);
+  if (snap) speedLines();
   if (snap && firstPerson) cockpit();
   if (snap && mode === 'race') cornerWarning();
   if (snap) powerHud(mode === 'race' ? dt : 0);
