@@ -36,6 +36,8 @@ pub struct Input {
     pub steer: f32      // -1 left .. 1 right
     pub drift: bool
     pub boost: bool
+    pub use_item: bool
+    pub hop: bool
 }
 
 @derive(Copy)
@@ -59,4 +61,12 @@ pub struct Car {
     pub best_lap: f32     // 0 = none
     pub finish_time: f32  // 0 = still racing
     pub place: u32
+    pub item: u32         // 0 none, see items.blood
+    pub item_age: f32
+    pub shield: f32       // seconds left
+    pub spin: f32         // seconds left out of control
+    pub hop: f32          // seconds left in the air
+    pub hop_wait: f32
+    pub slipping: bool    // in another car's slipstream
+    pub use_held: bool
 }

@@ -31,3 +31,5 @@ sh build.sh
 python3 make_html.py
 ```
 
+
+Power-ups: E uses an item, Q hops, G changes graphics quality, C switches the view.

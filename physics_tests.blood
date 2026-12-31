@@ -13,7 +13,7 @@ fn parked() -> Car {
 test "handling numbers" {
     let t = open_track()
     let c = parked()
-    let go = Input { throttle: 1.0, brake: 0.0, steer: 0.0, drift: false, boost: false }
+    let go = Input { throttle: 1.0, brake: 0.0, steer: 0.0, drift: false, boost: false, use_item: false, hop: false }
     for i in 0..360 { step_car(mut c, go, t, 1.0) }
     let v3 = (c.vx * c.vx + c.vy * c.vy).sqrt()
     dbg(v3)
@@ -22,7 +22,7 @@ test "handling numbers" {
     for drift in 0..2 {
         let d = c
         let h0 = d.heading
-        let turn = Input { throttle: 1.0, brake: 0.0, steer: 1.0, drift: drift == 1, boost: false }
+        let turn = Input { throttle: 1.0, brake: 0.0, steer: 1.0, drift: drift == 1, boost: false, use_item: false, hop: false }
         for i in 0..90 { step_car(mut d, turn, t, 1.0) }
         let v = (d.vx * d.vx + d.vy * d.vy).sqrt()
         let turned = d.vy.atan2(d.vx) - c.vy.atan2(c.vx)
@@ -36,7 +36,7 @@ test "walls keep the car in" {
     let t = load_track(1)
     let g = new_game(1, 1, 0)
     let c = g.cars[0]
-    let inp = Input { throttle: 1.0, brake: 0.0, steer: 0.4, drift: false, boost: false }
+    let inp = Input { throttle: 1.0, brake: 0.0, steer: 0.4, drift: false, boost: false, use_item: false, hop: false }
     for i in 0..3600 {
         step_car(mut c, inp, t, 1.0)
         let l = locate(t, c.x, c.y, c.seg)

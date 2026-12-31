@@ -52,7 +52,7 @@ function readInput() {
   inp.t = down('ArrowUp','KeyW') ? 1 : 0;
   inp.b = down('ArrowDown','KeyS') ? 1 : 0;
   inp.s = (down('ArrowRight','KeyD') ? 1 : 0) - (down('ArrowLeft','KeyA') ? 1 : 0);
-  inp.f = (down('Space') ? 1 : 0) | (down('ShiftLeft','ShiftRight') ? 2 : 0);
+  inp.f = (down('Space') ? 1 : 0) | (down('ShiftLeft','ShiftRight') ? 2 : 0) | (down('KeyE') ? 4 : 0) | (down('KeyQ') ? 8 : 0);
   const pad = navigator.getGamepads && [...navigator.getGamepads()].find(Boolean);
   if (pad) {
     const x = pad.axes[0] || 0, bt = i => pad.buttons[i] ? pad.buttons[i].value : 0;
@@ -60,8 +60,10 @@ function readInput() {
     inp.t = Math.max(inp.t, bt(7), bt(0)); inp.b = Math.max(inp.b, bt(6));
     if (bt(3) > 0.5 && !padY) firstPerson = !firstPerson;
     padY = bt(3) > 0.5;
-    if (bt(2) > 0.5 || bt(5) > 0.5) inp.f |= 1;
-    if (bt(1) > 0.5 || bt(4) > 0.5) inp.f |= 2;
+    if (bt(2) > 0.5) inp.f |= 1;
+    if (bt(1) > 0.5) inp.f |= 2;
+    if (bt(5) > 0.5) inp.f |= 4;
+    if (bt(4) > 0.5) inp.f |= 8;
   }
 }
 
@@ -107,7 +109,8 @@ function showMenu() {
   button(el('div', '', 'row'), 'Race', start, 'go');
   el('p', 'Arrows / WASD drive. Space while turning = drift. Shift = boost.');
   el('p', 'Long drifts fill the boost bar and give a kick on release. Cyan pads also boost.');
-  el('p', 'C switches between chase and first-person view.');
+  el('p', 'Drive through the boxes for items, E uses them. Q hops over oil.');
+  el('p', 'Tail a rival closely to slipstream. C switches the view.');
   el('p', 'Esc pause, R restart, M mute, G graphics quality.');
   track = loadTrack(opt.track);
 }
@@ -125,8 +128,8 @@ function start() {
   track = loadTrack(opt.track);
   handle = W.racer_new(opt.track, opt.laps, opt.skill);
   if (!handle) { quit(); return; }
-  menu.hidden = true; mode = 'race'; acc = 0; saved = false; clearSkids(); keys.clear();
-  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 104);
+  menu.hidden = true; mode = 'race'; acc = 0; saved = false; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
+  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 244);
   prevSnap = snap.slice(); camYaw = snap[10];
 }
 function results() {
@@ -170,9 +173,9 @@ float noise(vec2 q) {
 const vec3 SUN = vec3(0.507, 0.700, 0.502);
 const vec3 HAZE = vec3(0.70, 0.79, 0.88);`;
 const PLACE = `
-attribute vec3 p, c, n; attribute float k; uniform vec4 m;
+attribute vec3 p, c, n; attribute float k; uniform vec4 m; uniform float lift;
 vec3 turn(vec3 q) { return vec3(q.x*m.z - q.z*m.w, q.y, q.x*m.w + q.z*m.z); }
-vec3 world() { return turn(p) + vec3(m.x, 0.0, m.y); }`;
+vec3 world() { return turn(p) + vec3(m.x, lift, m.y); }`;
 
 const lit = program(PLACE + `
 uniform mat4 vp; varying vec3 col, nor, pos; varying float mat_;
@@ -199,6 +202,10 @@ float sunlight() {
 void main() {
   vec3 view = eye - pos; float dist = length(view); view /= dist;
   float haze = 1.0 - exp(-max(dist - 40.0, 0.0) * 0.0032);
+  if (mat_ > 6.5) {          // shield bubble and shockwave ring
+    float rim = 1.0 - abs(dot(normalize(nor), view));
+    gl_FragColor = vec4(col, 0.16 + 0.55*rim*rim); return;
+  }
   if (mat_ > 5.5) {          // soft contact shadow under a car
     gl_FragColor = vec4(0.0, 0.0, 0.0, 0.5 * (1.0 - smoothstep(0.35, 1.0, length(col.xy)))); return;
   }
@@ -258,7 +265,7 @@ void main() {
   gl_FragColor = vec4(rgb, 1.0);
 }`);
 const uni = (p, ...names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
-const U = uni(lit, 'vp','m','eye','lightR','lightU','centre','radius','shadowOn','shadowMap');
+const U = uni(lit, 'vp','m','lift','eye','lightR','lightU','centre','radius','shadowOn','shadowMap');
 const C = uni(caster, 'm','lightR','lightU','centre','radius','sunDir');
 const S = uni(sky, 'fwd','right','up','lens');
 const skyBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
@@ -296,7 +303,8 @@ function mesh(data) {
   return {buf, n: data.length/STRIDE};
 }
 let modelAt = U.m;
-function draw(m, x = 0, z = 0, cos = 1, sin = 0) {
+function draw(m, x = 0, z = 0, cos = 1, sin = 0, lift = 0) {
+  if (modelAt === U.m) gl.uniform1f(U.lift, lift);
   gl.uniform4f(modelAt, x, z, cos, sin); gl.bindBuffer(gl.ARRAY_BUFFER, m.buf);
   attributes(); gl.drawArrays(gl.TRIANGLES, 0, m.n);
 }
@@ -497,6 +505,98 @@ function drawSmoke(dt) {
   }
 }
 
+const flat = (pts, color, k) => { const c = rgb(color), a = []; for (const p of pts) a.push(p[0], p[1], p[2], c[0], c[1], c[2], 0, 1, 0, k); return mesh(a); };
+const crate = (() => { const a = [], v = (x, y, z) => [x*.9, y*.9, z*.9];
+  quad(a, v(-1,1,-1), v(1,1,-1), v(1,1,1), v(-1,1,1), '#ffd21f'); quad(a, v(-1,-1,-1), v(1,-1,-1), v(1,-1,1), v(-1,-1,1), '#ffd21f');
+  quad(a, v(-1,-1,-1), v(1,-1,-1), v(1,1,-1), v(-1,1,-1), '#ff4fa0'); quad(a, v(-1,-1,1), v(1,-1,1), v(1,1,1), v(-1,1,1), '#ff4fa0');
+  quad(a, v(-1,-1,-1), v(-1,-1,1), v(-1,1,1), v(-1,1,-1), '#20d8e8'); quad(a, v(1,-1,-1), v(1,-1,1), v(1,1,1), v(1,1,-1), '#20d8e8');
+  for (let o = 9; o < a.length; o += STRIDE) a[o] = 4;
+  return mesh(a); })();
+const disc = (r0, r1, y) => { const pts = [];
+  for (let i = 0; i < 20; i++) { const a = i*Math.PI/10, b = (i+1)*Math.PI/10, P = (r, t) => [r*Math.cos(t), y, r*Math.sin(t)];
+    pts.push(P(r0,a), P(r1,a), P(r1,b), P(r0,a), P(r1,b), P(r0,b)); }
+  return pts; };
+const oil = flat(disc(0, 2.2, .08), '#000000', 5);
+const ring = flat(disc(.86, 1, .6), '#8fe8ff', 7);
+const bubble = (() => { const pts = [], P = (i, j) => { const a = i*Math.PI/7, b = j*Math.PI/8;
+    return [3*Math.sin(b)*Math.cos(a), .8 + 1.9*Math.cos(b), 2.1*Math.sin(b)*Math.sin(a)]; };
+  for (let i = 0; i < 14; i++) for (let j = 0; j < 8; j++) pts.push(P(i,j), P(i+1,j), P(i+1,j+1), P(i,j), P(i+1,j+1), P(i,j+1));
+  return flat(pts, '#5fd0ff', 7); })();
+const missile = (() => { const a = [], nose = [1.8, 1, 0];
+  for (const [y, z, y2, z2, c] of [[1.35,-.35,1.35,.35,'#e8483a'], [1.35,.35,.65,.35,'#ffffff'], [.65,.35,.65,-.35,'#e8483a'], [.65,-.35,1.35,-.35,'#ffffff']]) {
+    quad(a, [-1.2,y,z], [.9,y,z], [.9,y2,z2], [-1.2,y2,z2], c); quad(a, [.9,y,z], nose, nose, [.9,y2,z2], '#222222');
+  }
+  quad(a, [-1.2,.8,0], [-2.8,1,0], [-1.2,1.2,0], [-1.2,1,0], '#ff7a18');
+  return mesh(a); })();
+
+const ITEMS = ['', 'ROCKET', 'OIL SLICK', 'SHIELD', 'TURBO', 'SHOCKWAVE'];
+const ICON_COLORS = ['', '#ff5a47', '#b9a6ff', '#5fd0ff', '#ffb020', '#8fe8ff'];
+const rings = [];
+let note = '', noteTime = 0;
+const say = (t) => { note = t; noteTime = 1.4; };
+function beep(freq, to, len, type = 'square') {
+  if (!ac || muted) return;
+  const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
+  v.gain.setValueAtTime(.08, t); v.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(v); v.connect(ac.destination); o.start(t); o.stop(t + len);
+}
+// compares the last two states to trigger sounds and effects
+function events() {
+  for (let i = 0; i < 6; i++) {
+    const o = 8+20*i, was = prevSnap[o+16], now = snap[o+16];
+    if (was === 5 && now === 0) rings.push({car:i, t:0});
+    if (i) continue;
+    if (!was && now) { say(ITEMS[now] + '  -  press E'); beep(500, 1100, .18); }
+    if (was && !now) beep([0,220,160,400,200,120][was], [0,900,80,800,900,40][was], .35, 'sawtooth');
+    if (!prevSnap[o+18] && snap[o+18]) { say('SPUN OUT!'); beep(600, 60, .6, 'sawtooth'); }
+    if (prevSnap[o+17] > .1 && !snap[o+17]) { say('SHIELD GONE'); beep(900, 300, .2); }
+    if (prevSnap[o+19] <= 0 && snap[o+19] > 0) beep(250, 600, .15, 'triangle');
+  }
+}
+const heightOf = o => snap[o+19] > 0 ? Math.sin(snap[o+19]*Math.PI)*2.2 : 0;
+
+function drawItems(dt) {
+  const t = performance.now()/1000;
+  for (let i = 0; i < 12; i++) {
+    const o = 128+3*i;
+    if (snap[o+2]) draw(crate, snap[o], snap[o+1], Math.cos(t*2+i), Math.sin(t*2+i), 1.5 + Math.sin(t*3+i)*.25);
+  }
+  for (let i = 0; i < 8; i++) {
+    const o = 212+4*i;
+    if (snap[o+3]) { draw(missile, snap[o], snap[o+1], Math.cos(snap[o+2]), Math.sin(snap[o+2])); if (Math.random() < .7) puff(snap[o], snap[o+1]); }
+  }
+  gl.enable(gl.BLEND); gl.depthMask(false);
+  for (let i = 0; i < 16; i++) { const o = 164+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1]); }
+  for (let i = 0; i < 6; i++) {
+    const o = 8+20*i;
+    if (snap[o+17] > 0 && !(i === 0 && firstPerson)) draw(bubble, i ? snap[o] : view3[0], i ? snap[o+1] : view3[1], Math.cos(snap[o+2]), Math.sin(snap[o+2]), heightOf(o));
+  }
+  for (let i = rings.length-1; i >= 0; i--) {
+    const r = rings[i], o = 8+20*r.car, size = 2 + r.t*40;
+    r.t += dt;
+    if (r.t > .4) rings.splice(i, 1); else draw(ring, snap[o], snap[o+1], size, 0);
+  }
+  gl.disable(gl.BLEND); gl.depthMask(true);
+}
+function powerHud(dt) {
+  const item = snap[8+16], y = firstPerson ? 66 : vh - 100;
+  g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(vw/2 - 100, y - 24, 200, 34);
+  text(item ? `[E] ${ITEMS[item]}` : 'no item', vw/2, y, item ? 18 : 14, 'center', item ? ICON_COLORS[item] : '#bbbbbb');
+  if (snap[8+19] < 0) text('SLIPSTREAM', vw/2, vh*.43, 20, 'center', '#8fe8ff');
+  if (snap[8+17] > 0) text(`SHIELD ${Math.ceil(snap[8+17])}`, 18, 150, 18, 'left', '#5fd0ff');
+  noteTime -= dt;
+  if (noteTime > 0 && snap[0]) text(note, vw/2, vh*.3, 28, 'center', '#ffffff');
+}
+
+let fps = 0, fpsFrames = 0, fpsClock = 0;
+function drawFps(now) {
+  fpsFrames++;
+  if (!fpsClock) fpsClock = now;
+  if (now - fpsClock >= 500) { fps = Math.round(fpsFrames*1000/(now - fpsClock)); fpsFrames = 0; fpsClock = now; }
+  text(`${fps || '--'} FPS`, vw - 14, 24, 16, 'right', fps >= 50 ? '#5dff6a' : fps >= 30 ? '#ffd21f' : '#ff5a47');
+}
+
 function scene(dt) {
   if (worldFor !== track) { buildWorld(); castShadows(); }
   watchSpeed(dt);
@@ -512,15 +612,16 @@ function scene(dt) {
   camYaw += turnTo(camYaw, h) * (1 - Math.exp(-(firstPerson ? 30 : 7)*dt));
   fov += ((1.05 + Math.min(speed,60)*.0045 + (snap[13] ? .12 : 0)) - fov) * (1 - Math.exp(-5*dt));
   const c = Math.cos(camYaw), s = Math.sin(camYaw);
-  if (firstPerson) camera(x + c*.3, 1.75, z + s*.3, x + c*20, 1.2, z + s*20, fov);
+  const jump = heightOf(8);
+  if (firstPerson) camera(x + c*.3, 1.75 + jump, z + s*.3, x + c*20, 1.2 + jump*.6, z + s*20, fov);
   else camera(x - c*9.5, 4.6, z - s*9.5, x + c*7, .8, z + s*7, fov);
   draw(world);
   gl.enable(gl.BLEND); gl.depthMask(false);
   if (skidCount) draw({buf:skidBuf, n:skidCount*6});
-  for (let i = 0; i < 6; i++) { const o = 8+16*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
+  for (let i = 0; i < 6; i++) { const o = 8+20*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
   gl.disable(gl.BLEND); gl.depthMask(true);
   for (let i = 0; i < 6; i++) {
-    const o = 8+16*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
+    const o = 8+20*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
     const ch = i ? snap[o+2] : h;
     if (snap[o+6] && mode === 'race') {
       const w = [cx - Math.cos(ch)*1.4, cz - Math.sin(ch)*1.4];
@@ -529,9 +630,11 @@ function scene(dt) {
       prevWheel[i] = w;
     } else prevWheel[i] = null;
     if (i === 0 && firstPerson) continue;
-    draw(cars[i], cx, cz, Math.cos(ch), Math.sin(ch));
-    if (snap[o+5]) draw(flame, cx, cz, Math.cos(ch), Math.sin(ch));
+    const turn = ch + snap[o+18]*11, up = heightOf(o);
+    draw(cars[i], cx, cz, Math.cos(turn), Math.sin(turn), up);
+    if (snap[o+5]) draw(flame, cx, cz, Math.cos(turn), Math.sin(turn), up);
   }
+  drawItems(mode === 'race' ? dt : 0);
 }
 function cockpit() {
   const w = vw, h = vh, r = Math.min(w, h)*.2;
@@ -581,11 +684,11 @@ function hud() {
   text(snap[o+6] ? 'DRIFT!' : 'BOOST (Shift)', vw/2, by - 10, 14, 'center', snap[o+6] ? '#ffb020' : '#fff');
   // minimap
   const size = Math.min(170, vw*0.25), sx = track.maxX-track.minX, sy = track.maxY-track.minY, k = size/Math.max(sx, sy);
-  g.save(); g.translate(vw - sx*k - 20, 20); g.scale(k, k); g.translate(-track.minX, -track.minY);
+  g.save(); g.translate(vw - sx*k - 20, 44); g.scale(k, k); g.translate(-track.minX, -track.minY);
   g.lineWidth = 7/k; g.strokeStyle = 'rgba(0,0,0,.6)'; g.stroke(track.path);
   g.lineWidth = 2/k; g.strokeStyle = '#ccc'; g.stroke(track.path);
   for (let i = 5; i >= 0; i--) {
-    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+16*i], snap[9+16*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
+    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+20*i], snap[9+20*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
   }
   g.restore();
   if (snap[0] === 0) text(String(Math.ceil(snap[1])), vw/2, vh*0.35, 110, 'center', '#ffd21f');
@@ -604,7 +707,8 @@ function frame(now) {
     if (steps) {
       prevSnap.set(snap);
       W.racer_step(handle, inp.t, inp.b, inp.s, inp.f, steps);
-      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, 104));
+      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, 244));
+      events();
     }
     // blend the last two states so motion stays even on 120/144 Hz screens
     alpha = Math.min(acc * 120, 1);
@@ -620,7 +724,9 @@ function frame(now) {
   if (snap) drawSmoke(mode === 'race' ? dt : 0);
   if (snap && firstPerson) cockpit();
   if (snap && mode === 'race') cornerWarning();
+  if (snap) powerHud(mode === 'race' ? dt : 0);
   if (snap) { hud(); sound(snap[11], snap[13]); } else sound(0, 0);
+  drawFps(now);
 }
 showMenu();
 requestAnimationFrame(frame);

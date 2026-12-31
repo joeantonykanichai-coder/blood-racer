@@ -7,10 +7,13 @@ pub struct Game {
     pub laps: u32
     pub skill: u32
     pub finished: u32
+    pub items: Items
 }
 
 pub const SNAP_HEADER: u64 = 8
-pub const SNAP_STRIDE: u64 = 16
+pub const SNAP_STRIDE: u64 = 20
+// header, cars, then boxes (x,y,ready), oil (x,y,live) and rockets (x,y,heading,live)
+pub const SNAP_TOTAL: u64 = 244
 
 pub fn new_game(track_id: u32, laps: u32, skill: u32) -> Game {
     let t = load_track(track_id % TRACK_COUNT)
@@ -24,9 +27,11 @@ pub fn new_game(track_id: u32, laps: u32, skill: u32) -> Game {
         let l = locate(t, p.x, p.y, t.points.len() - 1)
         cars.push(Car { x: p.x, y: p.y, vx: 0.0, vy: 0.0, heading: h, steer: 0.0, boost: 0.0, boosting: false,
             drifting: false, drift_time: 0.0, offtrack: false, seg: l.seg, along: l.along, lap: 0, checkpoint: 0,
-            lap_time: 0.0, best_lap: 0.0, finish_time: 0.0, place: (slot + 1).to_u32() })
+            lap_time: 0.0, best_lap: 0.0, finish_time: 0.0, place: (slot + 1).to_u32(), item: 0, item_age: 0.0, shield: 0.0,
+            spin: 0.0, hop: 0.0, hop_wait: 0.0, slipping: false, use_held: false })
     }
-    Game { track: move t, cars: move cars, time: -3.0, laps: laps, skill: skill, finished: 0 }
+    let items = new_items(t)
+    Game { items: move items, track: move t, cars: move cars, time: -3.0, laps: laps, skill: skill, finished: 0 }
 }
 
 // checkpoint counts sectors (4 per lap) reached in order; the grid starts in sector "-1".
@@ -59,13 +64,22 @@ fn score(c: Car, length: f32) -> f32 {
 pub fn tick(mut g: Game, player: Input) {
     g.time += DT
     if g.time < 0.0 { return }
+    let inputs: Vec<Input> = []
     for i in 0..g.cars.len() {
         let done = g.cars[i].finish_time > 0.0
         let inp = if i == 0 && !done { player } else { ai_input(g.cars, i, g.track, g.skill, g.time) }
+        if i != 0 || done { ai_powers(g.cars, i, g.items, g.track, mut inp) }
+        inputs.push(inp)
+        // a spinning car has no control and bleeds speed
+        if g.cars[i].spin > 0.0 { inp = Input { throttle: 0.0, brake: 0.0, steer: 0.0, drift: false, boost: false, use_item: false, hop: false } }
         let grip: f32 = 1.0
         let c = g.cars[i]
         let next = c
         step_car(mut next, inp, g.track, grip)
+        if next.spin > 0.0 {
+            next.vx *= 1.0 - 1.4 * DT
+            next.vy *= 1.0 - 1.4 * DT
+        }
         if !done {
             next.lap_time += DT
             if update_laps(mut next, g.track.length, g.time, g.laps) { g.finished += 1 }
@@ -73,6 +87,7 @@ pub fn tick(mut g: Game, player: Input) {
         g.cars[i] = next
     }
     collide(mut g.cars)
+    step_items(mut g.cars, inputs, mut g.items, g.track)
     for i in 0..g.cars.len() {
         let mine = score(g.cars[i], g.track.length)
         let ahead: u32 = 1
@@ -89,7 +104,7 @@ pub fn tick(mut g: Game, player: Input) {
 fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
 
 pub fn write_snapshot(g: Game, mut out: [f32]) -> u32 {
-    let need = SNAP_HEADER + SNAP_STRIDE * g.cars.len()
+    let need = SNAP_TOTAL
     if out.len() < need { return 0 }
     out[0] = if g.time < 0.0 { 0.0 } else if g.cars[0].finish_time > 0.0 { 2.0 } else { 1.0 }
     out[1] = if g.time < 0.0 { 0.0 - g.time } else { 0.0 }
@@ -115,6 +130,34 @@ pub fn write_snapshot(g: Game, mut out: [f32]) -> u32 {
         out[o + 13] = c.place.to_f64().to_f32()
         out[o + 14] = c.along
         out[o + 15] = c.steer
+        out[o + 16] = c.item.to_f64().to_f32()
+        out[o + 17] = if c.shield > 0.0 { c.shield } else { 0.0 }
+        out[o + 18] = if c.spin > 0.0 { c.spin } else { 0.0 }
+        // hop progress 1..0, negative while slipstreaming on the ground
+        out[o + 19] = if c.hop > 0.0 { c.hop / HOP_TIME } else if c.slipping { -1.0 } else { 0.0 }
+    }
+    let at = SNAP_HEADER + SNAP_STRIDE * CAR_COUNT
+    for i in 0..g.items.boxes.len() {
+        let b = g.items.boxes[i]
+        out[at] = b.x
+        out[at + 1] = b.y
+        out[at + 2] = flag(b.wait <= 0.0)
+        at += 3
+    }
+    for i in 0..g.items.oils.len() {
+        let o = g.items.oils[i]
+        out[at] = o.x
+        out[at + 1] = o.y
+        out[at + 2] = flag(o.life > 0.0)
+        at += 3
+    }
+    for i in 0..g.items.rockets.len() {
+        let r = g.items.rockets[i]
+        out[at] = r.x
+        out[at + 1] = r.y
+        out[at + 2] = r.heading
+        out[at + 3] = flag(r.life > 0.0)
+        at += 4
     }
     need.to_u32()
 }

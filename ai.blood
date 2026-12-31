@@ -66,5 +66,5 @@ pub fn ai_input(cars: Vec<Car>, me: u64, t: Track, skill: u32, time: f32) -> Inp
     let brake: f32 = if speed > allowed + 3.0 { 1.0 } else { 0.0 }
     let throttle: f32 = if speed < allowed || speed < 8.0 { 1.0 } else { 0.0 }
     Input { throttle: throttle, brake: brake, steer: steer, drift: skill > 0 && sharp && speed > 18.0,
-        boost: skill > 0 && straight && c.boost > (if skill == 2 { 0.1 } else { 0.5 }) && time > 2.0 }
+        boost: skill > 0 && straight && c.boost > (if skill == 2 { 0.1 } else { 0.5 }) && time > 2.0, use_item: false, hop: false }
 }

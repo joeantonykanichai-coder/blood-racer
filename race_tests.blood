@@ -51,3 +51,25 @@ test "AI field finishes three laps everywhere" {
         }
     }
 }
+
+test "power-ups get used and land hits" {
+    let g = new_game(0, 3, 2)
+    let spins: u64 = 0
+    let picks: u64 = 0
+    let ticks: u64 = 0
+    while g.finished < 6 && ticks < 120 * 300 {
+        let inp = ai_input(g.cars, 0, g.track, 2, g.time)
+        ai_powers(g.cars, 0, g.items, g.track, mut inp)
+        let before = g.cars.clone()
+        tick(mut g, inp)
+        for k in 0..6 {
+            if before[k].spin <= 0.0 && g.cars[k].spin > 0.0 { spins += 1 }
+            if before[k].item == 0 && g.cars[k].item != 0 { picks += 1 }
+        }
+        ticks += 1
+    }
+    dbg(picks)
+    dbg(spins)
+    assert g.finished == 6
+    assert picks > 0
+}

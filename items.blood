@@ -1,0 +1,291 @@
+namespace racer
+
+pub const ROCKET: u32 = 1
+pub const OIL: u32 = 2
+pub const SHIELD: u32 = 3
+pub const TURBO: u32 = 4
+pub const SHOCK: u32 = 5
+
+pub const MAX_BOXES: u64 = 12
+pub const MAX_OILS: u64 = 16
+pub const MAX_ROCKETS: u64 = 8
+pub const HOP_TIME: f32 = 0.6
+
+@derive(Copy)
+pub struct ItemBox {
+    pub x: f32
+    pub y: f32
+    pub wait: f32       // 0 = can be picked up
+}
+
+@derive(Copy)
+pub struct Oil {
+    pub x: f32
+    pub y: f32
+    pub life: f32       // 0 = free slot
+    pub owner: u64
+}
+
+@derive(Copy)
+pub struct Rocket {
+    pub x: f32
+    pub y: f32
+    pub heading: f32
+    pub along: f32
+    pub lateral: f32
+    pub life: f32       // 0 = free slot
+    pub owner: u64
+}
+
+pub struct Items {
+    pub boxes: Vec<ItemBox>
+    pub oils: Vec<Oil>
+    pub rockets: Vec<Rocket>
+    pub ticks: u64
+}
+
+pub fn new_items(t: Track) -> Items {
+    let boxes: Vec<ItemBox> = []
+    for row in 0..4 {
+        let at: f32 = t.length * (0.2 + 0.2 * row.to_f64().to_f32())
+        for k in 0..3 {
+            let side: f32 = (k.to_f64().to_f32() - 1.0) * t.half_width * 0.55
+            let (p, _) = pose_at(t, at, side)
+            boxes.push(ItemBox { x: p.x, y: p.y, wait: 0.0 })
+        }
+    }
+    let oils: Vec<Oil> = []
+    for _ in 0..MAX_OILS { oils.push(Oil { x: 0.0, y: 0.0, life: 0.0, owner: 0 }) }
+    let rockets: Vec<Rocket> = []
+    for _ in 0..MAX_ROCKETS {
+        rockets.push(Rocket { x: 0.0, y: 0.0, heading: 0.0, along: 0.0, lateral: 0.0, life: 0.0, owner: 0 })
+    }
+    Items { boxes: move boxes, oils: move oils, rockets: move rockets, ticks: 0 }
+}
+
+fn near(ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> bool {
+    (ax - bx) * (ax - bx) + (ay - by) * (ay - by) < r * r
+}
+
+// distance along the lap from a to b, always forwards
+fn gap(a: f32, b: f32, length: f32) -> f32 {
+    let d = b - a
+    if d < 0.0 { d += length }
+    d
+}
+
+// a shield soaks up one hit; anything else spins the car out
+fn hit(mut c: Car, seconds: f32) {
+    if c.shield > 0.0 {
+        c.shield = 0.0
+    } else if c.spin <= 0.0 {
+        c.spin = seconds
+        c.vx *= 0.55
+        c.vy *= 0.55
+    }
+}
+
+// trailing cars tend to get catch-up items, leaders defensive ones
+fn roll(place: u32, seed: u64) -> u32 {
+    let n = seed % 6
+    if place <= 2 {
+        if n < 3 { OIL } else if n < 5 { SHIELD } else { TURBO }
+    } else if place <= 4 {
+        if n < 2 { ROCKET } else if n == 2 { OIL } else if n == 3 { SHIELD } else if n == 4 { SHOCK } else { TURBO }
+    } else {
+        if n < 3 { ROCKET } else if n < 5 { TURBO } else { SHOCK }
+    }
+}
+
+fn use_item(mut cars: Vec<Car>, me: u64, mut it: Items, t: Track) {
+    let c = cars[me]
+    let next = c
+    let kind = c.item
+    next.item = 0
+    if kind == TURBO {
+        next.boost = 1.0
+        next.vx += c.heading.cos() * 14.0
+        next.vy += c.heading.sin() * 14.0
+    } else if kind == SHIELD {
+        next.shield = 7.0
+    } else if kind == OIL {
+        for i in 0..it.oils.len() {
+            if it.oils[i].life <= 0.0 {
+                it.oils[i] = Oil { x: c.x - c.heading.cos() * 4.0, y: c.y - c.heading.sin() * 4.0, life: 25.0, owner: me }
+                break
+            }
+        }
+    } else if kind == ROCKET {
+        for i in 0..it.rockets.len() {
+            if it.rockets[i].life <= 0.0 {
+                let l = locate(t, c.x, c.y, c.seg)
+                it.rockets[i] = Rocket { x: c.x, y: c.y, heading: c.heading, along: l.along + 4.0, lateral: l.lateral, life: 4.0, owner: me }
+                break
+            }
+        }
+    } else if kind == SHOCK {
+        for j in 0..cars.len() {
+            if j == me { continue }
+            let o = cars[j]
+            if !near(c.x, c.y, o.x, o.y, 18.0) { continue }
+            let dx = o.x - c.x
+            let dy = o.y - c.y
+            let d = (dx * dx + dy * dy).sqrt()
+            let other = o
+            if d > 0.01 && o.shield <= 0.0 {
+                other.vx += dx / d * 16.0
+                other.vy += dy / d * 16.0
+            }
+            hit(mut other, 0.9)
+            cars[j] = other
+        }
+    }
+    cars[me] = next
+}
+
+// pickups, hazards, rockets, hops and slipstream; runs once per tick after driving
+pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Track) {
+    it.ticks += 1
+    for i in 0..it.boxes.len() {
+        let b = it.boxes[i]
+        if b.wait > 0.0 {
+            b.wait -= DT
+            if b.wait < 0.0 { b.wait = 0.0 }
+        } else {
+            for k in 0..cars.len() {
+                let c = cars[k]
+                if c.item == 0 && c.finish_time == 0.0 && near(c.x, c.y, b.x, b.y, 3.0) {
+                    let next = c
+                    next.item = roll(c.place, it.ticks / 3 + 7 * k + 5 * i)
+                    next.item_age = 0.0
+                    cars[k] = next
+                    b.wait = 0.25
+                    break
+                }
+            }
+        }
+        it.boxes[i] = b
+    }
+
+    for k in 0..cars.len() {
+        let c = cars[k]
+        if c.item != 0 { c.item_age += DT }
+        if c.shield > 0.0 { c.shield -= DT }
+        if c.spin > 0.0 { c.spin -= DT }
+        if c.hop > 0.0 { c.hop -= DT }
+        if c.hop_wait > 0.0 { c.hop_wait -= DT }
+        if inputs[k].hop && c.hop <= 0.0 && c.hop_wait <= 0.0 && c.spin <= 0.0 {
+            c.hop = HOP_TIME
+            c.hop_wait = 2.0
+        }
+
+        // slipstream: tuck in behind a car to charge boost and gain speed
+        c.slipping = false
+        let fx = c.heading.cos()
+        let fy = c.heading.sin()
+        let speed = c.vx * fx + c.vy * fy
+        for j in 0..cars.len() {
+            if j == k || speed < 25.0 { continue }
+            let o = cars[j]
+            let ahead = (o.x - c.x) * fx + (o.y - c.y) * fy
+            let side = (o.y - c.y) * fx - (o.x - c.x) * fy
+            if ahead > 3.5 && ahead < 16.0 && side < 2.2 && side > -2.2 { c.slipping = true }
+        }
+        if c.slipping {
+            c.boost += 0.16 * DT
+            if c.boost > 1.0 { c.boost = 1.0 }
+            if speed < 52.0 {
+                c.vx += fx * 6.0 * DT
+                c.vy += fy * 6.0 * DT
+            }
+        }
+
+        let pressed = inputs[k].use_item && !c.use_held && c.item != 0 && c.spin <= 0.0
+        c.use_held = inputs[k].use_item
+        cars[k] = c
+        if pressed { use_item(mut cars, k, mut it, t) }
+    }
+
+    for i in 0..it.oils.len() {
+        let o = it.oils[i]
+        if o.life <= 0.0 { continue }
+        o.life -= DT
+        for k in 0..cars.len() {
+            let c = cars[k]
+            let fresh = o.owner == k && o.life > 23.5
+            if c.hop <= 0.0 && !fresh && near(c.x, c.y, o.x, o.y, 2.6) {
+                let next = c
+                hit(mut next, 1.1)
+                cars[k] = next
+                o.life = 0.0
+                break
+            }
+        }
+        it.oils[i] = o
+    }
+
+    for i in 0..it.rockets.len() {
+        let r = it.rockets[i]
+        if r.life <= 0.0 { continue }
+        r.life -= DT
+        r.along += 85.0 * DT
+        if r.along >= t.length { r.along -= t.length }
+        // steer towards the closest rival ahead
+        let best: f32 = 90.0
+        for k in 0..cars.len() {
+            if k == r.owner { continue }
+            let c = cars[k]
+            let d = gap(r.along, c.along, t.length)
+            if d < best {
+                best = d
+                let l = locate(t, c.x, c.y, c.seg)
+                let want = l.lateral - r.lateral
+                if want > 14.0 * DT { want = 14.0 * DT }
+                if want < -14.0 * DT { want = -14.0 * DT }
+                r.lateral += want
+            }
+        }
+        let (p, h) = pose_at(t, r.along, r.lateral)
+        r.x = p.x
+        r.y = p.y
+        r.heading = h
+        for k in 0..cars.len() {
+            let c = cars[k]
+            if k != r.owner && near(c.x, c.y, r.x, r.y, 3.2) {
+                let next = c
+                hit(mut next, 1.4)
+                cars[k] = next
+                r.life = 0.0
+                break
+            }
+        }
+        it.rockets[i] = r
+    }
+}
+
+// what a computer driver does with its item and hop
+pub fn ai_powers(cars: Vec<Car>, me: u64, it: Items, t: Track, mut inp: Input) {
+    let c = cars[me]
+    let fx = c.heading.cos()
+    let fy = c.heading.sin()
+    for i in 0..it.oils.len() {
+        let o = it.oils[i]
+        let ahead = (o.x - c.x) * fx + (o.y - c.y) * fy
+        let side = (o.y - c.y) * fx - (o.x - c.x) * fy
+        if o.life > 0.0 && ahead > 0.0 && ahead < 9.0 && side < 2.5 && side > -2.5 { inp.hop = true }
+    }
+    if c.item == 0 || c.item_age < 1.0 { return }
+    let go = c.item_age > 9.0
+    for j in 0..cars.len() {
+        if j == me { continue }
+        let o = cars[j]
+        let ahead = gap(c.along, o.along, t.length)
+        let behind = gap(o.along, c.along, t.length)
+        if c.item == ROCKET && ahead > 6.0 && ahead < 70.0 { go = true }
+        if c.item == OIL && behind > 3.0 && behind < 30.0 { go = true }
+        if c.item == SHOCK && near(c.x, c.y, o.x, o.y, 14.0) { go = true }
+    }
+    if c.item == TURBO && inp.steer < 0.2 && inp.steer > -0.2 { go = true }
+    if c.item == SHIELD { go = true }
+    inp.use_item = go
+}
