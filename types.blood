@@ -92,4 +92,8 @@ pub struct Car {
     pub jammed: f32      // seconds left of weak engine and tyres
     pub pull: f32        // seconds left on the grapple line
     pub pull_to: u64     // car the line is hooked to
+    pub grippy: f32      // seconds of super grip, no tyre wear
+    pub overdrive: f32   // seconds of extra engine
+    pub giant: f32       // seconds of being huge and unstoppable
+    pub scramble: f32    // seconds of haywire steering
 }

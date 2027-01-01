@@ -7,6 +7,8 @@ const bytes = window.WASM_B64
   : new Uint8Array(await (await fetch('racer.wasm')).arrayBuffer());
 const W = (await WebAssembly.instantiate(bytes, {})).instance.exports;
 if (W.__wasm_call_ctors) W.__wasm_call_ctors();
+// layout of the snapshot written by game.blood
+const SNAP_CAR = 37, BOXES_AT = 8 + SNAP_CAR*6, OILS_AT = BOXES_AT + 36, ROCKETS_AT = OILS_AT + 48, SNAP = ROCKETS_AT + 32;
 const CAP = 4096, ptr = W.blood_alloc(CAP * 4, 16) >>> 0;
 let view = null;
 const mem = () => (view && view.buffer === W.memory.buffer) ? view : (view = new Float32Array(W.memory.buffer, ptr, CAP));
@@ -45,7 +47,7 @@ addEventListener('keydown', e => {
   if (/^Digit[123]$/.test(e.code)) engineMode = +e.code.slice(5) - 1;
   if (e.code === 'KeyT') pitTyre = pitTyre % 3 + 1;
   if (e.code === 'KeyC') firstPerson = !firstPerson;
-  if (e.code === 'KeyG') { quality = (quality+1) % 3; resize(); }
+  if (e.code === 'KeyG') { quality = (quality+1) % 4; autoQuality = false; resize(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); if (mode === 'race') togglePause(); });
@@ -120,9 +122,9 @@ function showMenu() {
   el('p', 'Soft tyres grip most but wear fastest. To pit, take the left lane before the start line. T picks the next tyre.');
   el('p', 'Low wing is faster on straights, high wing grips better in corners.');
   el('p', 'Long drifts fill the boost bar and give a kick on release. Cyan pads also boost.');
-  el('p', 'Drive through the boxes for items, E uses them (nine to find). Q hops over oil.');
+  el('p', 'Drive through the boxes for items, E uses them (19 to find). Q hops over oil.');
   el('p', 'Tail a rival closely to slipstream. C switches the view.');
-  el('p', 'Esc pause, R restart, M mute, G graphics quality.');
+  el('p', 'Esc pause, R restart, M mute, G graphics detail (drops by itself if the game slows).');
   track = loadTrack(opt.track);
 }
 function togglePause() {
@@ -140,7 +142,7 @@ function start() {
   handle = W.racer_new(opt.track, opt.laps, opt.skill, opt.tyre, opt.wing, opt.items);
   if (!handle) { quit(); return; }
   menu.hidden = true; mode = 'race'; acc = 0; saved = false; shake = 0; pickedAt = -10; for (const p of pool) p.life = 0; engineMode = 1; pitTyre = opt.tyre; rings.length = 0; noteTime = 0; clearSkids(); keys.clear();
-  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, 322);
+  W.racer_step(handle, 0, 0, 0, 0, 0); W.racer_snapshot(handle, ptr, CAP); snap = mem().slice(0, SNAP);
   prevSnap = snap.slice(); camYaw = snap[10];
 }
 function results() {
@@ -212,13 +214,11 @@ float sunlight() {
   vec3 q = pos - centre;
   vec2 uv = vec2(dot(q, lightR), dot(q, lightU)) / radius * 0.5 + 0.5;
   float d = 0.5 - dot(q, SUN) / (2.0*radius) - 0.45/radius;
-  // 3x3 filter weighted by the position inside the texel, which gives smooth edges
+  // four samples blended by position inside the texel: soft edges at under half the cost of nine
   vec2 st = uv*2048.0 - 0.5, f = fract(st), base = (floor(st) + 0.5) / 2048.0;
-  vec3 wx = vec3(1.0 - f.x, 1.0, f.x), wy = vec3(1.0 - f.y, 1.0, f.y);
-  float sum = 0.0;
-  for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++)
-    sum += wx[x] * wy[y] * shadowAt(base + vec2(float(x) - 0.5, float(y) - 0.5)/1024.0*0.75, d);
-  return sum / 4.0;
+  const float T = 1.0/2048.0;
+  return mix(mix(shadowAt(base, d), shadowAt(base + vec2(T, 0.0), d), f.x),
+             mix(shadowAt(base + vec2(0.0, T), d), shadowAt(base + vec2(T, T), d), f.x), f.y);
 }
 void main() {
   vec3 view = eye - pos; float dist = length(view); view /= dist;
@@ -251,11 +251,12 @@ void main() {
   vec3 base = col;
   vec3 N = normalize(nor); if (dot(N, view) < 0.0) N = -N;
   float near = clamp(1.0 - dist/70.0, 0.0, 1.0);
-  if (mat_ > 0.5 && mat_ < 1.5) {          // asphalt: patches, plus grain close up
-    base *= 0.82 + 0.26*noise(pos.xz*0.22) + (noise(pos.xz*7.0) - 0.5)*0.3*near + (noise(pos.xz*1.7) - 0.5)*0.12;
-  } else if (mat_ > 1.5 && mat_ < 2.5) {   // grass: clumps and dry patches
+  float fine = clamp((130.0 - dist)/45.0, 0.0, 1.0);
+  if (fine > 0.0 && mat_ > 0.5 && mat_ < 1.5) {          // asphalt: patches, plus grain close up
+    base *= mix(0.95, 0.82 + 0.26*noise(pos.xz*0.22) + (noise(pos.xz*7.0) - 0.5)*0.3*near + (noise(pos.xz*1.7) - 0.5)*0.12, fine);
+  } else if (fine > 0.0 && mat_ > 1.5 && mat_ < 2.5) {   // grass: clumps and dry patches
     float a = noise(pos.xz*0.07), b = noise(pos.xz*0.6);
-    base *= mix(vec3(0.70, 0.74, 0.66), vec3(1.02, 0.92, 0.72), a) * (0.85 + 0.3*b) * (1.0 + (noise(pos.xz*5.0) - 0.5)*0.6*near);
+    base *= mix(vec3(0.86, 0.83, 0.69), mix(vec3(0.70, 0.74, 0.66), vec3(1.02, 0.92, 0.72), a) * (0.85 + 0.3*b) * (1.0 + (noise(pos.xz*5.0) - 0.5)*0.6*near), fine);
   }
   float sun = sunlight() * max(dot(N, SUN), 0.0);
   vec3 ambient = mix(vec3(0.30, 0.27, 0.22), vec3(0.50, 0.58, 0.72), N.y*0.5 + 0.5);
@@ -281,7 +282,7 @@ void main() {
   vec4 e = fract(depth * vec4(1.0, 255.0, 65025.0, 16581375.0));
   gl_FragColor = e - e.yzww * vec4(1.0/255.0, 1.0/255.0, 1.0/255.0, 0.0);
 }`);
-const sky = program(`attribute vec2 p; varying vec2 q; void main() { q = p; gl_Position = vec4(p, 0.0, 1.0); }`,
+const sky = program(`attribute vec2 p; varying vec2 q; void main() { q = p; gl_Position = vec4(p, 1.0, 1.0); }`,
 HEAD + NOISE + `
 varying vec2 q; uniform vec3 fwd, right, up; uniform vec2 lens;
 void main() {
@@ -308,7 +309,7 @@ const C = uni(caster, 'm','lightR','lightU','centre','radius','sunDir');
 const S = uni(sky, 'fwd','right','up','lens');
 const skyBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
 const STRIDE = 10;   // position 3, colour 3, normal 3, material 1
 const rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16)/255);
@@ -394,7 +395,7 @@ const painted = data => { const a = [];
   return mesh(a); };
 const cars = [0,1,2,3,4,5].map(i => painted(models['car'+i]));
 const wheels = [0,1,2,3,4,5].map(i => window.MODELS['car'+i+'wheels'].map(w => ({at:w.at, front:w.front, mesh:painted(unpack(w.mesh))})));
-const anim = [0,1,2,3,4,5].map(() => ({spin:0, roll:0, pitch:0, speed:0}));
+const anim = [0,1,2,3,4,5].map(() => ({spin:0, roll:0, pitch:0, speed:0, size:1}));
 const blob = (() => { const a = [];
   for (const [u, v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) a.push(u*3 - .25, .07, v*1.7 + .1, u, v, 0, 0, 1, 0, 6);
   return mesh(a); })();
@@ -516,6 +517,7 @@ function addSkid(a, b) {
 }
 
 const vp = new Float32Array(16);
+let skyView = null;
 function camera(ex, ey, ez, tx, ty, tz, fov) {
   let fx = tx-ex, fy = ty-ey, fz = tz-ez; let l = Math.hypot(fx,fy,fz); fx/=l; fy/=l; fz/=l;
   let rx = -fz, rz = fx; l = Math.hypot(rx,rz); rx/=l; rz/=l;
@@ -524,22 +526,23 @@ function camera(ex, ey, ez, tx, ty, tz, fov) {
   const de = -(fx*ex + fy*ey + fz*ez);
   vp.set([x*rx, t*ux, A*fx, fx,  0, t*uy, A*fy, fy,  x*rz, t*uz, A*fz, fz,
           -x*(rx*ex+rz*ez), -t*(ux*ex+uy*ey+uz*ez), A*de + B, de]);
-  gl.useProgram(sky); gl.uniform3f(S.fwd, fx, fy, fz); gl.uniform3f(S.right, rx, 0, rz); gl.uniform3f(S.up, ux, uy, uz);
+  skyView = () => { gl.useProgram(sky); gl.uniform3f(S.fwd, fx, fy, fz); gl.uniform3f(S.right, rx, 0, rz); gl.uniform3f(S.up, ux, uy, uz);
   gl.uniform2f(S.lens, Math.tan(fov/2)*vw/vh, Math.tan(fov/2));
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf); for (let i = 1; i < 4; i++) gl.disableVertexAttribArray(i);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.disable(gl.DEPTH_TEST); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.useProgram(lit); };
   gl.useProgram(lit); gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3f(U.eye, ex, ey, ez);
   gl.uniform3fv(U.lightR, lr); gl.uniform3fv(U.lightU, lu); gl.uniform3fv(U.centre, centre);
   gl.uniform1f(U.radius, radius); gl.uniform1i(U.shadowMap, 0); gl.uniform1f(U.time, performance.now()/1000 % 1000);
-  gl.uniform1f(U.shadowOn, canShadow && quality < 2 ? 1 : 0);
+  gl.uniform1f(U.shadowOn, canShadow && quality < 3 ? 1 : 0);
 }
 
 let vw = 0, vh = 0, dpr = 1, camYaw = 0, fov = 1.05, firstPerson = false;
-let quality = 0, slow = 0, frames = 0;   // 0 = sharpest, 2 = fastest
+let quality = 0, slow = 0, frames = 0;   // 0 = sharpest, 3 = fastest
+const DRAW_RANGE = [360, 320, 270, 220];
 function resize() {
   vw = innerWidth; vh = innerHeight;
-  const d3 = [Math.min(devicePixelRatio || 1, 1.25), 1, .75][quality]; dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const d3 = [1, .85, .7, .55][quality]; dpr = Math.min(devicePixelRatio || 1, quality ? 1 : 1.25);
   glc.width = Math.round(vw*d3); glc.height = Math.round(vh*d3);
   cv.width = Math.round(vw*dpr); cv.height = Math.round(vh*dpr);
   gl.viewport(0, 0, glc.width, glc.height);
@@ -547,11 +550,12 @@ function resize() {
 addEventListener('resize', resize); resize();
 const turnTo = (a, b) => Math.atan2(Math.sin(b-a), Math.cos(b-a));
 
-// drops resolution (then shadows) if the laptop cannot hold about 45 fps
+// drops detail a step whenever the laptop cannot hold about 50 fps; G takes over by hand
+let autoQuality = true;
 function watchSpeed(dt) {
-  if (mode !== 'race' || quality >= 2) return;
-  slow += dt; if (++frames < 120) return;
-  if (slow/frames > .022) { quality++; resize(); }
+  if (!autoQuality || mode !== 'race' || quality >= 3) return;
+  slow += dt; if (++frames < 60) return;
+  if (slow/frames > .020) { quality++; resize(); }
   slow = frames = 0;
 }
 const flat = (pts, color, k) => { const c = rgb(color), a = []; for (const p of pts) a.push(p[0], p[1], p[2], c[0], c[1], c[2], 0, 1, 0, k); return mesh(a); };
@@ -587,6 +591,12 @@ const oil = (() => { const a = [];
   pool(0, 0, 2.1, 1); pool(2.6, .9, .45, 4); pool(-2.2, -1.6, .6, 7); pool(.6, -2.7, .35, 2); pool(-2.7, 1.1, .3, 9);
   return mesh(a); })();
 const ring = flat(disc(.86, 1, .6), '#8fe8ff', 7);
+const mine = (() => { const a = []; slab(a, -.8, .8, .05, .5, -.8, .8, '#2a2f36', 3); slab(a, -.45, .45, .5, .8, -.45, .45, '#ff7b3a', 3);
+  slab(a, -.15, .15, .8, 1.1, -.15, .15, '#ff2a1a', 4); for (const [x, z] of [[1,0], [-1,0], [0,1], [0,-1]]) slab(a, x-.18, x+.18, .1, .4, z-.18, z+.18, '#c3ccd8', 3); return mesh(a); })();
+const spikes = (() => { const a = []; slab(a, -.5, .5, .03, .14, -1.7, 1.7, '#22262c', 3);
+  for (let i = 0; i < 12; i++) { const x = i%2 ? .25 : -.25, z = -1.5 + i*.27, tip = [x, .8, z], q = [[x-.18,.12,z-.13], [x+.18,.12,z-.13], [x+.18,.12,z+.13], [x-.18,.12,z+.13]];
+    for (let k = 0; k < 4; k++) tri(a, q[k], q[(k+1)%4], tip, '#dfe6ee', 3); }
+  return mesh(a); })();
 const dome = (() => { const pts = [], P = (i, j) => { const a = i*Math.PI/12, b = j*Math.PI/12; return [Math.sin(b)*Math.cos(a), 3.4*Math.cos(b), Math.sin(b)*Math.sin(a)]; };
   for (let i = 0; i < 24; i++) for (let j = 2; j < 6; j++) pts.push(P(i,j), P(i+1,j), P(i+1,j+1), P(i,j), P(i+1,j+1), P(i,j+1));
   return flat(pts, '#7fdcff', 7); })();
@@ -635,7 +645,7 @@ const LOOK = {
   smoke:[.82,.82,.85,.35,.9,2.4,.8,-1.2,0], dust:[.45,.36,.2,.6,.6,1.6,.7,3,0], dark:[.18,.18,.2,.5,.8,2.2,1,-2,0],
   fire:[1,.5,.1,.9,.9,-.6,.35,-1,1], blue:[.3,.65,1,.9,.6,-.8,.25,0,1], spark:[1,.8,.3,1,.22,0,.45,18,1],
   shard:[.5,.9,1,1,.35,0,.7,14,1], glint:[1,1,.7,1,.3,-.2,.5,0,1],
-  cable:[1,.85,.55,1,.3,0,.14,0,1],
+  cable:[1,.85,.55,1,.3,0,.14,0,1], bolt:[.9,.95,1,1,.8,-1,.35,0,1],
 };
 function emit(kind, x, y, z, vx = 0, vy = 0, vz = 0, count = 1, spread = 0, jitter = .2, color) {
   const l = LOOK[kind];
@@ -672,11 +682,19 @@ function drawParticles(dt) {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.BLEND); gl.depthMask(true); gl.useProgram(lit);
 }
 
-const ITEMS = ['', 'ROCKET', 'OIL SLICK', 'SHIELD', 'TURBO', 'SHOCKWAVE', 'REPAIR KIT', 'GRAPPLE HOOK', 'GHOST MODE', 'JAMMER'];
-const ICON_COLORS = ['', '#ff5a47', '#b9a6ff', '#5fd0ff', '#ffb020', '#8fe8ff', '#5dff6a', '#ffd9a0', '#d7c6ff', '#ff5ad0'];
+const ITEMS = ['', 'ROCKET', 'OIL SLICK', 'SHIELD', 'TURBO', 'SHOCKWAVE', 'REPAIR KIT', 'GRAPPLE HOOK', 'GHOST MODE', 'JAMMER',
+  'PROXIMITY MINE', 'SPIKE STRIP', 'SUPER GRIP', 'OVERDRIVE', 'BLINK', 'POSITION SWAP', 'LIGHTNING', 'GIANT MODE', 'SCRAMBLER', 'ERS SIPHON'];
+const ICON_COLORS = ['', '#ff5a47', '#b9a6ff', '#5fd0ff', '#ffb020', '#8fe8ff', '#5dff6a', '#ffd9a0', '#d7c6ff', '#ff5ad0',
+  '#ff7b3a', '#c3ccd8', '#4aa8ff', '#ff3d6e', '#b48cff', '#3dffd0', '#fff06a', '#ff9a4a', '#a6ff3d', '#35e0ff'];
 const rings = [];
 const ITEM_HINTS = ['', 'press E - fires forward', 'press E - drops behind', 'press E - blocks one hit', 'press E - instant boost', 'press E - blasts cars nearby',
-  'press E - fixes wing and tyres', 'press E - reels you to the car ahead', 'press E - drive through everything', 'press E - slows everyone ahead'];
+  'press E - fixes wing and tyres', 'press E - reels you to the car ahead', 'press E - drive through everything', 'press E - slows everyone ahead',
+  'press E - drops a bomb behind', 'press E - shreds tyres behind', 'press E - 8s of grip, no wear', 'press E - 5s of extra power',
+  'press E - jump up the road', 'press E - trade places with the car ahead', 'press E - strikes the leader', 'press E - ram everyone aside',
+  'press E - cars ahead lose control', 'press E - steals all boost'];
+// banner shown once one of the newer items is fired: [title, small print]
+const FIRED = {10:['MINE ARMED'], 11:['SPIKES DOWN'], 12:['SUPER GRIP', 'stick to anything'], 13:['OVERDRIVE', 'full power'], 14:['BLINK!'],
+  15:['SWAPPED!', 'if the car ahead was in reach'], 16:['LIGHTNING!', 'the leader is hit'], 17:['GIANT MODE', 'get out of the way'], 18:['SCRAMBLED THEM'], 19:['BOOST STOLEN', 'your battery is full']};
 let note = '', noteTime = 0;
 const NOTE_TIME = 1.6;
 const say = (title, style) => { note = { title, ...style }; noteTime = NOTE_TIME; };
@@ -692,34 +710,56 @@ const jolt = (x, z, power) => { const d = Math.hypot(x - snap[8], z - snap[9]); 
 // compares the last two states to trigger sounds and effects
 function events() {
   for (let i = 0; i < 6; i++) {
-    const o = 8+33*i, x = snap[o], z = snap[o+1], was = prevSnap[o+16], now = snap[o+16];
+    const o = 8+SNAP_CAR*i, x = snap[o], z = snap[o+1], was = prevSnap[o+16], now = snap[o+16];
     if (was === 5 && now === 0) { rings.push({x, z, t:0}); jolt(x, z, 1); emit('glint', x, 1, z, 0, 3, 0, 60, 22, 1); if (i) beep(200, 60, .4, 'sawtooth'); }
     if (was === 4 && now === 0) emit('blue', x, .8, z, 0, 1, 0, 40, 9, .6);
     if (was === 3 && now === 0) emit('shard', x, 1.2, z, 0, 3, 0, 20, 5, 1.5);
+    const car = k => [snap[8+SNAP_CAR*k], snap[9+SNAP_CAR*k]];
+    if (was === 14 && now === 0) { emit('glint', prevSnap[o], 1, prevSnap[o+1], 0, 3, 0, 40, 7, 1, [.7,.55,1]); emit('glint', x, 1, z, 0, 3, 0, 40, 7, 1, [.7,.55,1]); rings.push({x, z, t:0}); }
+    if (was === 15 && now === 0) { for (const [px, pz] of [[x, z], [prevSnap[o], prevSnap[o+1]]]) emit('glint', px, 1, pz, 0, 5, 0, 35, 8, 1, [.25,1,.8]); }
+    if (was === 16 && now === 0) for (let k = 0; k < 6; k++) if (k !== i && snap[8+SNAP_CAR*k+18] > prevSnap[8+SNAP_CAR*k+18]) {
+      const [tx, tz] = car(k); let bx = tx, bz = tz;           // jagged bolt from the sky
+      for (let y = 26; y > 0; y -= .6) { if ((y*10|0) % 24 < 6) { bx = tx + rnd(1.6); bz = tz + rnd(1.6); } emit('bolt', bx, y, bz, 0, 0, 0, 2, 0, .25); }
+      jolt(tx, tz, .9); beep(1800, 40, .5, 'sawtooth'); }
+    if (was === 19 && now === 0) for (let k = 0; k < 6; k++) if (k !== i) { const [px, pz] = car(k), vx = (x - px)*1.6, vz = (z - pz)*1.6;
+      if (Math.hypot(x - px, z - pz) < 80) emit('glint', px, 1.4, pz, vx, 0, vz, 8, 2, .6, [.2,.9,1]); }
     if (prevSnap[o+17] > .1 && !snap[o+17]) emit('shard', x, 1.2, z, 0, 5, 0, 70, 11, 1.5);
     if (!prevSnap[o+18] && snap[o+18]) { emit('dark', x, 1, z, 0, 2, 0, 14, 4, 1); jolt(x, z, .8); }
     if (snap[o+24] > prevSnap[o+24] + .005) { emit('spark', x, .8, z, 0, 5, 0, 30, 9, .8); jolt(x, z, .7); if (!i) beep(150, 50, .2, 'sawtooth'); }
     if (snap[o+27] > prevSnap[o+27]) { confetti(x, 1.5, z, 25, 4); if (!i) { say('GO GO GO!', {color:'#5dff6a', mark:'go', sub:'pit stop complete'}); beep(600, 1200, .25); } }
     if (i) continue;
     if (!was && now) { say(ITEMS[now], {color:ICON_COLORS[now], item:now, sub:ITEM_HINTS[now]}); pickedAt = performance.now()/1000; }
-    if (was && !now) beep([0,220,160,400,200,120,500,300,800,90][was], [0,900,80,800,900,40,1300,950,200,700][was], .35, 'sawtooth');
+    if (was && !now) beep([0,220,160,400,200,120,500,300,800,90,300,700,400,150,1200,600,80,90,900,200][was], [0,900,80,800,900,40,1300,950,200,700,90,120,1200,900,100,1300,1500,220,100,1400][was], .35, 'sawtooth');
     if (!prevSnap[o+18] && snap[o+18]) { say('SPUN OUT!', {color:'#ff4a3a', mark:'spin', jitter:true}); beep(600, 60, .6, 'sawtooth'); }
     if (prevSnap[o+17] > .1 && !snap[o+17]) { say('SHIELD GONE', {color:'#5fd0ff', item:3, broken:true, jitter:true, sub:'you are exposed'}); beep(900, 300, .2); }
     if (was === 6 && !now) say('REPAIRED', {color:'#5dff6a', item:6, sub:'wing fixed, tyres refreshed'});
     if (was === 7 && !now) say(snap[o+32] ? 'HOOKED!' : 'NO TARGET', {color:'#ffd9a0', item:7});
     if (was === 8 && !now) say('GHOST MODE', {color:'#d7c6ff', item:8, sub:'nothing can touch you'});
     if (was === 9 && !now) say('JAMMER OUT', {color:'#ff5ad0', item:9, sub:'cars ahead are slowed'});
+    if (FIRED[was] && !now) say(FIRED[was][0], {color:ICON_COLORS[was], item:was, sub:FIRED[was][1]});
+    if (!prevSnap[o+36] && snap[o+36]) { say('SCRAMBLED!', {color:'#a6ff3d', item:18, jitter:true, sub:'steering haywire'}); beep(300, 900, .5, 'sawtooth'); }
     if (!prevSnap[o+31] && snap[o+31]) { say('SIGNAL JAMMED', {color:'#ff5ad0', item:9, jitter:true, sub:'power cut'}); beep(900, 80, .5, 'sawtooth'); }
     if (prevSnap[o+19] <= 0 && snap[o+19] > 0) beep(250, 600, .15, 'triangle');
     if (prevSnap[o+19] > 0 && snap[o+19] <= 0) { emit('dust', x, .2, z, 0, 1, 0, 16, 5, 1.2); anim[0].pitch = -.07; shake = Math.max(shake, .25); }
   }
+  for (let i = 0; i < 16; i++) {     // a hazard was driven over
+    const o = OILS_AT+3*i, was = prevSnap[o+2];
+    if (was && !snap[o+2]) {
+      let touched = false;
+      for (let k = 0; k < 6; k++) if (Math.hypot(snap[8+SNAP_CAR*k]-snap[o], snap[9+SNAP_CAR*k]-snap[o+1]) < 5) touched = true;
+      if (!touched) continue;
+      const x = snap[o], z = snap[o+1];
+      if (was === 10) { rings.push({x, z, t:0}); jolt(x, z, 1); emit('fire', x, 1, z, 0, 5, 0, 50, 12, 1); emit('dark', x, 1.5, z, 0, 3, 0, 20, 5, 1.5); beep(120, 30, .6, 'sawtooth'); }
+      if (was === 11) emit('spark', x, .3, z, 0, 5, 0, 30, 8, 1);
+    }
+  }
   for (let i = 0; i < 12; i++) {     // item box taken: burst
-    const o = 206+3*i;
+    const o = BOXES_AT+3*i;
     if (prevSnap[o+2] && !snap[o+2]) { confetti(snap[o], 1.5, snap[o+1], 30, 6); emit('glint', snap[o], 1.5, snap[o+1], 0, 2, 0, 16, 7); jolt(snap[o], snap[o+1], .15);
       if (Math.hypot(snap[o]-snap[8], snap[o+1]-snap[9]) < 6) { beep(700, 1400, .12); setTimeout(() => beep(1000, 1900, .12), 90); } }
   }
   for (let i = 0; i < 8; i++) {      // rocket gone: explosion
-    const o = 290+4*i;
+    const o = ROCKETS_AT+4*i;
     if (prevSnap[o+3] && !snap[o+3]) {
       const x = prevSnap[o], z = prevSnap[o+1];
       emit('fire', x, 1.2, z, 0, 3, 0, 45, 9, .8); emit('dark', x, 1.5, z, 0, 3, 0, 20, 4, 1); emit('spark', x, 1, z, 0, 7, 0, 40, 14);
@@ -729,7 +769,7 @@ function events() {
 }
 // per-frame animation of every car: wheels, body lean and the trails it leaves
 function animate(i, x, z, h, dt) {
-  const o = 8+33*i, v = snap[o+3], s = anim[i], c = Math.cos(h), sn = Math.sin(h);
+  const o = 8+SNAP_CAR*i, v = snap[o+3], s = anim[i], c = Math.cos(h), sn = Math.sin(h);
   const at = (f, r) => [x + c*f - sn*r, z + sn*f + c*r];
   if (!dt) return;
   s.spin = (s.spin + v*dt/.52) % (2*Math.PI);
@@ -745,17 +785,20 @@ function animate(i, x, z, h, dt) {
     if (snap[o+8] && v > 8 && Math.random() < .6*rate) emit('dust', wx, .2, wz, -c*3, 3, -sn*3, 1, 3);
   }
   const [ex, ez] = at(-2.5, 0);
+  if (snap[o+33] && Math.random() < .8*rate) emit('blue', x - c*1.5, .3, z - sn*1.5, 0, 1, 0, 2, 2, 1.4);
+  if (snap[o+34] && Math.random() < rate) emit('fire', x - c*2.2, 1, z - sn*2.2, -c*10, 1, -sn*10, 3, 2, .6);
+  if (snap[o+36] && Math.random() < .8*rate) emit('glint', x, 2, z, 0, 0, 0, 2, 5, 1, [.65,1,.25]);
   if (snap[o+30] && Math.random() < .7*rate) emit('glint', x, 1, z, 0, 1, 0, 1, 1, 1.4, [.8,.7,1]);
   if (snap[o+31] && Math.random() < .8*rate) emit('glint', x, 1.6, z, 0, 0, 0, 2, 5, 1, [1,.25,.8]);
   if (snap[o+32]) {                    // grapple line to the hooked car
-    const q = 8+33*(snap[o+32]-1);
+    const q = 8+SNAP_CAR*(snap[o+32]-1);
     for (let k = 1; k < 24; k++) { const f = k/24; emit('cable', x + (snap[q]-x)*f, 1.1, z + (snap[q+1]-z)*f, 0, 0, 0, 1, 0, .03); }
   }
   if (snap[o+5] && Math.random() < rate) emit('fire', ex, .7, ez, -c*6, 0, -sn*6, 2, 1.5);
   if (snap[o+25] === 2 && Math.random() < .5*rate) emit('glint', ex, 1.3, ez, 0, 0, 0, 1, .5, 1);
   if ((snap[o+23] > .92 || snap[o+24] > .55) && Math.random() < .35*rate) emit('dark', ex, 1, ez, 0, 2, 0, 1, 1);
   for (let j = i+1; j < 6; j++) {    // sparks where two cars touch
-    const q = 8+33*j, d = Math.hypot(snap[q]-x, snap[q+1]-z);
+    const q = 8+SNAP_CAR*j, d = Math.hypot(snap[q]-x, snap[q+1]-z);
     if (d < 3.3 && Math.random() < .5*rate) emit('spark', (x+snap[q])/2, .7, (z+snap[q+1])/2, 0, 4, 0, 3, 6);
   }
 }
@@ -765,7 +808,7 @@ function drawItems(dt) {
   const t = performance.now()/1000;
   const boxes = [];
   for (let i = 0; i < 12; i++) {
-    const o = 206+3*i;
+    const o = BOXES_AT+3*i;
     if (!snap[o+2]) continue;
     const at = [snap[o], snap[o+1], Math.cos(t*1.8+i), Math.sin(t*1.8+i), 1.7 + Math.sin(t*3+i)*.28];
     // the mark always faces the camera so it never reads backwards
@@ -773,17 +816,22 @@ function drawItems(dt) {
     if (dt && Math.random() < .06) emit('glint', snap[o], 1.7, snap[o+1], 0, .8, 0, 1, .4, 1.3);
   }
   for (let i = 0; i < 8; i++) {
-    const o = 290+4*i;
+    const o = ROCKETS_AT+4*i;
     if (!snap[o+3]) continue;
     const c = Math.cos(snap[o+2]), s = Math.sin(snap[o+2]), x = snap[o], z = snap[o+1];
     draw(missile, x, z, c, s);
     if (dt) { emit('fire', x - c*1.7, 1, z - s*1.7, -c*8, 0, -s*8, 3, 1); emit('smoke', x - c*2.6, 1, z - s*2.6, 0, .6, 0, 1, .8); }
   }
   gl.enable(gl.BLEND); gl.depthMask(false);
-  for (let i = 0; i < 16; i++) { const o = 242+3*i; if (snap[o+2]) draw(oil, snap[o], snap[o+1], Math.cos(i*2.4), Math.sin(i*2.4)); }
+  for (let i = 0; i < 16; i++) {
+    const o = OILS_AT+3*i, kind = snap[o+2]; if (!kind) continue;
+    const x = snap[o], z = snap[o+1], c = Math.cos(i*2.4), s = Math.sin(i*2.4);
+    draw(kind === 10 ? mine : kind === 11 ? spikes : oil, x, z, c, s);
+    if (kind === 10 && dt && Math.floor(t*5) % 2) emit('bolt', x, 1.25, z, 0, 0, 0, 1, 0, .02, [1,.15,.1]);
+  }
   for (const at of boxes) draw(glass, ...at);
   for (let i = 0; i < 6; i++) {
-    const o = 8+33*i, left = snap[o+17];
+    const o = 8+SNAP_CAR*i, left = snap[o+17];
     // the shield flickers during its last second and a half
     if (left <= 0 || (i === 0 && firstPerson) || (left < 1.5 && Math.floor(t*12) % 2)) continue;
     const pulse = 1 + Math.sin(t*6 + i)*.035, ch = snap[o+2];
@@ -831,6 +879,20 @@ function icon(kind, x, y, r) {
     g.beginPath(); g.moveTo(-8, 17); g.lineTo(0, -4); g.lineTo(8, 17); g.stroke();
     for (const rad of [7, 13]) for (const mid of [0, Math.PI]) { g.beginPath(); g.arc(0, -6, rad, mid - .8, mid + .8); g.stroke(); }
     g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(-15, 12); g.lineTo(15, -17); g.stroke();
+  } else if (kind >= 10) {
+    const color = ICON_COLORS[kind]; g.strokeStyle = g.fillStyle = color; g.lineWidth = 3.5;
+    const line = (...p) => { g.beginPath(); for (let i = 0; i < p.length; i += 2) i ? g.lineTo(p[i], p[i+1]) : g.moveTo(p[i], p[i+1]); g.stroke(); };
+    const dot = (x, y, r, fill = color) => { g.fillStyle = fill; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
+    if (kind === 10) { for (let a = 0; a < 8; a++) line(0, 2, Math.cos(a*.785)*17, 2 + Math.sin(a*.785)*17); dot(0, 2, 11, '#2a2f36'); dot(0, 2, 5); }
+    else if (kind === 11) { for (const x of [-12, 0, 12]) path([[x-7,10], [x,-14], [x+7,10]], color); g.fillRect(-19, 10, 38, 6); }
+    else if (kind === 12) { g.lineWidth = 6; g.beginPath(); g.arc(0, 0, 13, 0, 7); g.stroke(); dot(0, 0, 4); line(-18,14, -12,18); line(18,14, 12,18); }
+    else if (kind === 13) { for (const y of [-12, -1, 10]) line(-12, y+8, 0, y-3, 12, y+8); }
+    else if (kind === 14) { dot(-13, 8, 4); dot(-5, 2, 2.5); path([[2,-14], [18,-8], [8,6], [6,-3]], color); line(-1,1, 9,-6); }
+    else if (kind === 15) { line(-14,-6, 12,-6); path([[8,-13], [18,-6], [8,1]], color); line(14,8, -12,8); path([[-8,1], [-18,8], [-8,15]], color); }
+    else if (kind === 16) { path([[2,-18], [-9,1], [-1,1], [-7,18], [12,-5], [3,-5], [10,-18]], color); }
+    else if (kind === 17) { path([[0,-18], [14,-3], [6,-3], [6,6], [-6,6], [-6,-3], [-14,-3]], color); g.fillRect(-14, 11, 28, 6); }
+    else if (kind === 18) { g.beginPath(); for (let a = 0; a < 15; a += .3) g.lineTo(Math.cos(a)*a*1.2, Math.sin(a)*a*1.2); g.stroke(); }
+    else { g.lineWidth = 3; g.strokeRect(-9, -11, 18, 28); g.fillRect(-4, -16, 8, 5); g.fillRect(-5, 2, 10, 11); line(-17,-4, -11,2); line(17,-4, 11,2); }
   } else {
     g.strokeStyle = '#8fe8ff';
     for (const [rad, w] of [[5,4], [11,3], [17,2]]) { g.lineWidth = w; g.beginPath(); g.arc(0, 0, rad, 0, 7); g.stroke(); }
@@ -872,7 +934,7 @@ function title(s, x, y, size, color, align = 'center') {
   g.fillStyle = fill; g.fillText(s, x, y);
   g.textBaseline = 'alphabetic';
 }
-function slab(x, y, w, h, fill) {
+function plate(x, y, w, h, fill) {
   const k = h*.35; g.fillStyle = fill; g.beginPath();
   g.moveTo(x - w/2 + k, y - h/2); g.lineTo(x + w/2 + k, y - h/2); g.lineTo(x + w/2 - k, y + h/2); g.lineTo(x - w/2 - k, y + h/2);
   g.closePath(); g.fill();
@@ -913,12 +975,12 @@ function callout(o, x, y, size, age, life) {
   }
   const back = g.createLinearGradient(-w/2, 0, w/2, 0);
   back.addColorStop(0, 'rgba(8,10,14,.35)'); back.addColorStop(.18, 'rgba(8,10,14,.88)'); back.addColorStop(.82, 'rgba(8,10,14,.88)'); back.addColorStop(1, 'rgba(8,10,14,.35)');
-  slab(0, 0, w, h, back);
-  slab(0, -h/2 - 2, w*.92, 4, o.color); slab(0, h/2 + 2, w*.92, 4, o.color);
+  plate(0, 0, w, h, back);
+  plate(0, -h/2 - 2, w*.92, 4, o.color); plate(0, h/2 + 2, w*.92, 4, o.color);
   for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {       // slashes racing outwards
     const slide = (1 - inT)*40;
     g.globalAlpha = inT*(1 - outT)*(1 - i*.28);
-    slab(side*(w/2 + h*.45 + i*13 + slide), 0, 6, h*.8, o.color);
+    plate(side*(w/2 + h*.45 + i*13 + slide), 0, 6, h*.8, o.color);
   }
   g.globalAlpha = inT*(1 - outT);
   const left = -(tw + iw)/2;
@@ -930,11 +992,11 @@ function callout(o, x, y, size, age, life) {
   }
   title(o.title, left + iw + tw/2, size*.05, size, o.color);
   const shine = (age - .18)/.4;          // one glint sweeping across
-  if (shine > 0 && shine < 1) { g.globalAlpha = .35*(1 - shine); slab(-w/2 + shine*w, 0, size*.35, h, '#ffffff'); g.globalAlpha = inT*(1 - outT); }
+  if (shine > 0 && shine < 1) { g.globalAlpha = .35*(1 - shine); plate(-w/2 + shine*w, 0, size*.35, h, '#ffffff'); g.globalAlpha = inT*(1 - outT); }
   if (o.sub) {
     g.font = `700 ${Math.max(11, size*.4)}px ${FACE}`;
     const sw = g.measureText(o.sub.toUpperCase()).width + 24, sy = h/2 + size*.42;
-    slab(0, sy, sw, size*.58, o.color);
+    plate(0, sy, sw, size*.58, o.color);
     g.fillStyle = '#0a0c10'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(o.sub.toUpperCase(), 0, sy + 1); g.textBaseline = 'alphabetic';
   }
   g.restore();
@@ -961,15 +1023,16 @@ function goBurst(age) {
 function powerHud(dt) {
   const item = snap[8+16], y = firstPerson ? 66 : vh - 100;
   const age = performance.now()/1000 - pickedAt, rolling = item && age < .8;
-  const shown = rolling ? 1 + Math.floor(age*14) % 9 : item, pop = item && age < 1.1 ? 1 + Math.max(0, .35 - Math.abs(age - .85))*1.2 : 1;
+  const shown = rolling ? 1 + Math.floor(age*14) % 19 : item, pop = item && age < 1.1 ? 1 + Math.max(0, .35 - Math.abs(age - .85))*1.2 : 1;
   const ix = vw/2 + Math.min(260, vw*.4)/2 + 46, iy = firstPerson ? 46 : vh - 42;
   g.fillStyle = 'rgba(0,0,0,.5)'; g.beginPath(); g.arc(ix, iy, 30*pop, 0, 7); g.fill();
   g.lineWidth = 3; g.strokeStyle = item ? ICON_COLORS[shown] : '#555555'; g.stroke();
   if (item) { icon(shown, ix, iy, 20*pop); if (!rolling) text(`[E] ${ITEMS[item]}`, ix, firstPerson ? iy + 48 : iy - 38, 14, 'center', ICON_COLORS[item]); }
   standing('slip', snap[8+19] < 0 && mode === 'race', {title:'SLIPSTREAM', color:'#8fe8ff', mark:'go'}, vw/2, vh*.43, 20);
-  if (snap[8+17] > 0) text(`SHIELD ${Math.ceil(snap[8+17])}`, 18, 150, 18, 'left', '#5fd0ff');
-  if (snap[8+30] > 0) text(`GHOST ${Math.ceil(snap[8+30])}`, 18, 172, 18, 'left', '#d7c6ff');
-  if (snap[8+31] > 0) text(`JAMMED ${Math.ceil(snap[8+31])}`, 18, 194, 18, 'left', '#ff5ad0');
+  let line = 150;
+  for (const [k, name, color] of [[17,'SHIELD','#5fd0ff'], [30,'GHOST','#d7c6ff'], [33,'SUPER GRIP','#4aa8ff'], [34,'OVERDRIVE','#ff3d6e'], [35,'GIANT','#ff9a4a'],
+      [31,'JAMMED','#ff5ad0'], [36,'SCRAMBLED','#a6ff3d']])
+    if (snap[8+k] > 0) { text(`${name} ${Math.ceil(snap[8+k])}`, 18, line, 17, 'left', color); line += 21; }
   noteTime -= dt;
   if (noteTime > 0 && snap[0]) callout(note, vw/2, vh*.3, 30, NOTE_TIME - noteTime, NOTE_TIME);
 }
@@ -1003,7 +1066,7 @@ function carPanel() {
   standing('stop', stop > 0, {title:`PIT STOP  ${stop.toFixed(1)}`, color:'#ffd21f', mark:'flag'}, pitX, pitY, 38);
   if (stop > 0) {                                   // crew progress
     const w = Math.min(280, vw*.5), done = clamp01(1 - stop/pitFull);
-    for (let i = 0; i < 14; i++) slab(pitX - w/2 + (i + .5)*w/14, pitY + 48, w/14 - 4, 10, i < done*14 ? '#ffd21f' : 'rgba(0,0,0,.6)');
+    for (let i = 0; i < 14; i++) plate(pitX - w/2 + (i + .5)*w/14, pitY + 48, w/14 - 4, 10, i < done*14 ? '#ffd21f' : 'rgba(0,0,0,.6)');
   }
   standing('lane', !stop && snap[o+28] > 0, {title:'PIT LANE', sub:'speed limited', color:'#ffd21f', mark:'warn'}, pitX, pitY, 24);
   const free = !stop && !snap[o+28] && mode === 'race' && snap[0] === 1;
@@ -1028,7 +1091,7 @@ function scene(dt) {
     // menu: slow fly-around of the chosen track
     const cx = (track.minX+track.maxX)/2, cz = (track.minY+track.maxY)/2, r = Math.min((track.maxX-track.minX)*.6 + 60, 230), t = performance.now()/9000;
     camera(cx + Math.cos(t)*r, r*.6, cz + Math.sin(t)*r, cx, 0, cz, 1);
-    drawWorld(0, 0, 1e9); return;
+    drawWorld(0, 0, 1e9); skyView(); return;
   }
   const x = view3[0], z = view3[1], h = view3[2], speed = snap[11];
   // the camera trails the heading a little, so slides are visible
@@ -1040,14 +1103,15 @@ function scene(dt) {
   const sx = rnd(shake*.6), sy = rnd(shake*.45);
   if (firstPerson) camera(x + c*.3 - s*sx*.3, 1.75 + jump + sy*.3, z + s*.3 + c*sx*.3, x + c*20 - s*sx, 1.2 + jump*.6 + sy, z + s*20 + c*sx, fov);
   else camera(x - c*9.5 - s*sx, 4.6 + sy, z - s*9.5 + c*sx, x + c*7, .8, z + s*7, fov);
-  drawWorld(x + c*150, z + s*150, 420);
+  drawWorld(x + c*150, z + s*150, DRAW_RANGE[quality]);
+  skyView();
   gl.enable(gl.BLEND); gl.depthMask(false);
   if (skidCount) draw({buf:skidBuf, n:skidCount*6});
-  for (let i = 0; i < 6; i++) { const o = 8+33*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
+  for (let i = 0; i < 6; i++) { const o = 8+SNAP_CAR*i, ch = snap[o+2]; draw(blob, i ? snap[o] : x, i ? snap[o+1] : z, Math.cos(i ? ch : h), Math.sin(i ? ch : h)); }
   gl.disable(gl.BLEND); gl.depthMask(true);
   const live = mode === 'race' || mode === 'done' ? dt : 0;
   for (let i = 0; i < 6; i++) {
-    const o = 8+33*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
+    const o = 8+SNAP_CAR*i, cx = i ? snap[o] + (prevSnap[o]-snap[o])*(1-alpha) : x, cz = i ? snap[o+1] + (prevSnap[o+1]-snap[o+1])*(1-alpha) : z;
     const ch = i ? snap[o+2] : h;
     if (snap[o+6] && mode === 'race') {
       const w = [cx - Math.cos(ch)*1.4, cz - Math.sin(ch)*1.4];
@@ -1061,8 +1125,11 @@ function scene(dt) {
     const up = heightOf(o) + (stopped ? .3 : 0) + rough, c2 = Math.cos(turn), s2 = Math.sin(turn), s = anim[i];
     const ghost = snap[o+30] > 0;    // see-through while in ghost mode
     if (ghost) { gl.enable(gl.BLEND); gl.blendColor(0, 0, 0, .38); gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA); }
-    draw(cars[i], cx, cz, c2, s2, up, [0, 0, s.roll, s.pitch]);
-    for (const w of wheels[i]) draw(w.mesh, cx, cz, c2, s2, up, [s.spin, w.front ? snap[o+15]*.45 : 0, 0, 0], w.at);
+    // a giant car is the same model, stretched (it grows and shrinks smoothly)
+    s.size += ((snap[o+35] > 0 ? 1.75 : 1) - s.size)*Math.min(1, live*8);
+    const bc = c2*s.size, bs = s2*s.size;
+    draw(cars[i], cx, cz, bc, bs, up, [0, 0, s.roll, s.pitch]);
+    for (const w of wheels[i]) draw(w.mesh, cx, cz, bc, bs, up, [s.spin, w.front ? snap[o+15]*.45 : 0, 0, 0], w.at);
     if (ghost) { gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.BLEND); }
     if (snap[o+5]) draw(flames[Math.floor(Math.random()*3)], cx, cz, c2, s2, up, [0, 0, s.roll, s.pitch]);
     if (stopped) {   // crew swarm the car while it is jacked up
@@ -1138,7 +1205,7 @@ function hud() {
   g.lineWidth = 7/k; g.strokeStyle = 'rgba(0,0,0,.6)'; g.stroke(track.path);
   g.lineWidth = 2/k; g.strokeStyle = '#ccc'; g.stroke(track.path);
   for (let i = 5; i >= 0; i--) {
-    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+33*i], snap[9+33*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
+    g.fillStyle = COLORS[i]; g.beginPath(); g.arc(snap[8+SNAP_CAR*i], snap[9+SNAP_CAR*i], (i ? 3.5 : 5)/k, 0, 7); g.fill();
   }
   g.restore();
   if (snap[0] === 0) startLights(snap[1]);
@@ -1157,7 +1224,7 @@ function frame(now) {
     if (steps) {
       prevSnap.set(snap);
       W.racer_step(handle, inp.t, inp.b, inp.s, inp.f, steps);
-      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, 322));
+      W.racer_snapshot(handle, ptr, CAP); snap.set(mem().subarray(0, SNAP));
       events();
     }
     // blend the last two states so motion stays even on 120/144 Hz screens

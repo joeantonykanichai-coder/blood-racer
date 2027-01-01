@@ -9,6 +9,19 @@ pub const REPAIR: u32 = 6     // mends the wing and gives back some tyre
 pub const GRAPPLE: u32 = 7    // hooks the car ahead and reels you in
 pub const GHOST: u32 = 8      // drive through cars, hazards and grass
 pub const JAMMER: u32 = 9     // saps every car ahead of you
+pub const MINE: u32 = 10      // dropped charge, blasts everything nearby
+pub const SPIKES: u32 = 11    // strip across the road that chews tyres
+pub const GRIP_BOOST: u32 = 12
+pub const OVERDRIVE: u32 = 13
+pub const BLINK: u32 = 14     // jump up the road
+pub const SWAP: u32 = 15      // trade places with the car ahead
+pub const LIGHTNING: u32 = 16 // strikes the leader
+pub const GIANT: u32 = 17
+pub const SCRAMBLE: u32 = 18  // haywire steering for everyone ahead
+pub const SIPHON: u32 = 19    // steals everyone's boost
+pub const ITEM_COUNT: u32 = 19
+const SWAP_RANGE: f32 = 90.0
+const BLINK_JUMP: f32 = 35.0
 const GRAPPLE_RANGE: f32 = 55.0
 
 pub const MAX_BOXES: u64 = 12
@@ -29,6 +42,7 @@ pub struct Oil {
     pub y: f32
     pub life: f32       // 0 = free slot
     pub owner: u64
+    pub kind: u32       // OIL, MINE or SPIKES
 }
 
 @derive(Copy)
@@ -60,7 +74,7 @@ pub fn new_items(t: Track) -> Items {
         }
     }
     let oils: Vec<Oil> = []
-    for _ in 0..MAX_OILS { oils.push(Oil { x: 0.0, y: 0.0, life: 0.0, owner: 0 }) }
+    for _ in 0..MAX_OILS { oils.push(Oil { x: 0.0, y: 0.0, life: 0.0, owner: 0, kind: OIL }) }
     let rockets: Vec<Rocket> = []
     for _ in 0..MAX_ROCKETS {
         rockets.push(Rocket { x: 0.0, y: 0.0, heading: 0.0, along: 0.0, lateral: 0.0, life: 0.0, owner: 0 })
@@ -81,7 +95,7 @@ fn gap(a: f32, b: f32, length: f32) -> f32 {
 
 // a shield soaks up one hit; anything else spins the car out
 fn hit(mut c: Car, seconds: f32) {
-    if c.ghost > 0.0 { return }
+    if c.ghost > 0.0 || c.giant > 0.0 { return }
     if c.shield > 0.0 {
         c.shield = 0.0
     } else if c.spin <= 0.0 {
@@ -94,24 +108,48 @@ fn hit(mut c: Car, seconds: f32) {
 // trailing cars tend to get catch-up items, leaders defensive ones
 fn roll(place: u32, seed: u64) -> u32 {
     let list: Vec<u32> = if place <= 2 {
-        [OIL, SHIELD, TURBO, REPAIR, OIL, SHIELD, GHOST]
+        [OIL, SHIELD, TURBO, REPAIR, GHOST, MINE, SPIKES, GRIP_BOOST, OIL, SHIELD]
     } else if place <= 4 {
-        [ROCKET, OIL, SHIELD, SHOCK, TURBO, REPAIR, GHOST, GRAPPLE, JAMMER, ROCKET]
+        [ROCKET, OIL, SHIELD, SHOCK, TURBO, REPAIR, GHOST, GRAPPLE, JAMMER, MINE, SPIKES, GRIP_BOOST, OVERDRIVE,
+            BLINK, SWAP, LIGHTNING, GIANT, SCRAMBLE, SIPHON]
     } else {
-        [ROCKET, TURBO, GRAPPLE, SHOCK, JAMMER, ROCKET, GHOST, REPAIR, GRAPPLE]
+        [ROCKET, TURBO, GRAPPLE, SHOCK, JAMMER, GHOST, OVERDRIVE, BLINK, SWAP, LIGHTNING, GIANT, SCRAMBLE, SIPHON]
     }
     list[seed % list.len()]
 }
 
-// closest car in front that the line can reach
-fn hook_target(cars: Vec<Car>, me: u64, t: Track) -> u64 {
-    let best: f32 = GRAPPLE_RANGE
+// closest car in front within reach; returns `me` when there is none
+fn hook_target(cars: Vec<Car>, me: u64, t: Track, range: f32) -> u64 {
+    let best: f32 = range
     let found = me
     for j in 0..cars.len() {
         if j == me { continue }
         let d = gap(cars[me].along, cars[j].along, t.length)
         if d > 5.0 && d < best {
             best = d
+            found = j
+        }
+    }
+    found
+}
+
+// leaves something on the road behind a car, in the first free slot
+fn drop_hazard(mut it: Items, x: f32, y: f32, life: f32, owner: u64, kind: u32) {
+    for i in 0..it.oils.len() {
+        if it.oils[i].life <= 0.0 {
+            it.oils[i] = Oil { x: x, y: y, life: life, owner: owner, kind: kind }
+            return
+        }
+    }
+}
+
+// the car in first place, or second when the user is leading
+fn front_runner(cars: Vec<Car>, me: u64) -> u64 {
+    let found = me
+    let best: u32 = 100
+    for j in 0..cars.len() {
+        if j != me && cars[j].place < best && cars[j].finish_time == 0.0 {
+            best = cars[j].place
             found = j
         }
     }
@@ -130,11 +168,87 @@ fn use_item(mut cars: Vec<Car>, me: u64, mut it: Items, t: Track) {
     } else if kind == SHIELD {
         next.shield = 7.0
     } else if kind == OIL {
-        for i in 0..it.oils.len() {
-            if it.oils[i].life <= 0.0 {
-                it.oils[i] = Oil { x: c.x - c.heading.cos() * 4.0, y: c.y - c.heading.sin() * 4.0, life: 25.0, owner: me }
-                break
+        drop_hazard(mut it, c.x - c.heading.cos() * 4.0, c.y - c.heading.sin() * 4.0, 25.0, me, OIL)
+    } else if kind == MINE {
+        drop_hazard(mut it, c.x - c.heading.cos() * 4.5, c.y - c.heading.sin() * 4.5, 30.0, me, MINE)
+    } else if kind == SPIKES {
+        let l = locate(t, c.x, c.y, c.seg)
+        let at = l.along - 6.0
+        if at < 0.0 { at += t.length }
+        for k in 0..3 {
+            let (p, _) = pose_at(t, at, (k.to_f64().to_f32() - 1.0) * t.half_width * 0.6)
+            drop_hazard(mut it, p.x, p.y, 22.0, me, SPIKES)
+        }
+    } else if kind == GRIP_BOOST {
+        next.grippy = 8.0
+    } else if kind == OVERDRIVE {
+        next.overdrive = 5.0
+    } else if kind == GIANT {
+        next.giant = 6.0
+    } else if kind == BLINK {
+        let l = locate(t, c.x, c.y, c.seg)
+        let at = l.along + BLINK_JUMP
+        if at >= t.length { at -= t.length }
+        let side = if l.lateral > t.half_width { t.half_width } else if l.lateral < 0.0 - t.half_width { 0.0 - t.half_width } else { l.lateral }
+        let (p, h) = pose_at(t, at, side)
+        let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
+        let there = locate(t, p.x, p.y, ((at / t.length) * t.points.len().to_f64().to_f32()).to_u32().to_u64() % t.points.len())
+        next.x = p.x
+        next.y = p.y
+        next.heading = h
+        next.vx = h.cos() * speed
+        next.vy = h.sin() * speed
+        next.seg = there.seg
+        next.along = there.along
+    } else if kind == SWAP {
+        let j = hook_target(cars, me, t, SWAP_RANGE)
+        // only on the same lap, so the lap count stays honest
+        if j != me && cars[j].lap == c.lap && cars[j].ghost <= 0.0 && cars[j].finish_time == 0.0 {
+            let o = cars[j]
+            let other = o
+            if other.shield > 0.0 {
+                other.shield = 0.0
+            } else {
+                next.x = o.x
+                next.y = o.y
+                next.vx = o.vx
+                next.vy = o.vy
+                next.heading = o.heading
+                next.seg = o.seg
+                next.along = o.along
+                next.checkpoint = o.checkpoint
+                other.x = c.x
+                other.y = c.y
+                other.vx = c.vx
+                other.vy = c.vy
+                other.heading = c.heading
+                other.seg = c.seg
+                other.along = c.along
+                other.checkpoint = c.checkpoint
             }
+            cars[j] = other
+        }
+    } else if kind == LIGHTNING {
+        let j = front_runner(cars, me)
+        if j != me {
+            let other = cars[j]
+            hit(mut other, 1.6)
+            cars[j] = other
+        }
+    } else if kind == SCRAMBLE {
+        for j in 0..cars.len() {
+            if j == me || cars[j].place >= c.place || cars[j].ghost > 0.0 { continue }
+            let other = cars[j]
+            if other.shield > 0.0 { other.shield = 0.0 } else { other.scramble = 3.0 }
+            cars[j] = other
+        }
+    } else if kind == SIPHON {
+        next.boost = 1.0
+        for j in 0..cars.len() {
+            if j == me || cars[j].ghost > 0.0 { continue }
+            let other = cars[j]
+            if other.shield > 0.0 { other.shield = 0.0 } else { other.boost = 0.0 }
+            cars[j] = other
         }
     } else if kind == ROCKET {
         for i in 0..it.rockets.len() {
@@ -151,7 +265,7 @@ fn use_item(mut cars: Vec<Car>, me: u64, mut it: Items, t: Track) {
     } else if kind == GHOST {
         next.ghost = 6.0
     } else if kind == GRAPPLE {
-        let j = hook_target(cars, me, t)
+        let j = hook_target(cars, me, t, GRAPPLE_RANGE)
         if j == me {
             // nothing to hook: a smaller kick instead
             next.vx += c.heading.cos() * 8.0
@@ -220,6 +334,27 @@ pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Trac
         if c.hop_wait > 0.0 { c.hop_wait -= DT }
         if c.ghost > 0.0 { c.ghost -= DT }
         if c.jammed > 0.0 { c.jammed -= DT }
+        if c.grippy > 0.0 { c.grippy -= DT }
+        if c.overdrive > 0.0 { c.overdrive -= DT }
+        if c.scramble > 0.0 { c.scramble -= DT }
+        if c.giant > 0.0 {
+            c.giant -= DT
+            // anything it runs into is thrown aside
+            for j in 0..cars.len() {
+                let o = cars[j]
+                if j == k || o.ghost > 0.0 || o.giant > 0.0 || o.spin > 0.0 || !near(c.x, c.y, o.x, o.y, 4.4) { continue }
+                let other = o
+                let dx = o.x - c.x
+                let dy = o.y - c.y
+                let d = (dx * dx + dy * dy).sqrt()
+                if d > 0.01 {
+                    other.vx += dx / d * 12.0
+                    other.vy += dy / d * 12.0
+                }
+                hit(mut other, 0.8)
+                cars[j] = other
+            }
+        }
         if c.pull > 0.0 {
             c.pull -= DT
             let o = cars[c.pull_to]
@@ -273,11 +408,32 @@ pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Trac
         o.life -= DT
         for k in 0..cars.len() {
             let c = cars[k]
-            let fresh = o.owner == k && o.life > 23.5
-            if c.hop <= 0.0 && c.ghost <= 0.0 && !fresh && near(c.x, c.y, o.x, o.y, 2.6) {
+            // whoever dropped it gets a moment to drive away
+            let full: f32 = if o.kind == MINE { 30.0 } else if o.kind == SPIKES { 22.0 } else { 25.0 }
+            let fresh = o.owner == k && o.life > full - 1.5
+            let reach: f32 = if o.kind == MINE { 3.4 } else { 2.6 }
+            if c.hop <= 0.0 && c.ghost <= 0.0 && !fresh && near(c.x, c.y, o.x, o.y, reach) {
                 let next = c
-                hit(mut next, 1.1)
-                cars[k] = next
+                if o.kind == MINE {
+                    for j in 0..cars.len() {
+                        let other = cars[j]
+                        if !near(other.x, other.y, o.x, o.y, 8.0) { continue }
+                        hit(mut other, 1.3)
+                        cars[j] = other
+                    }
+                } else if o.kind == SPIKES {
+                    if next.shield > 0.0 {
+                        next.shield = 0.0
+                    } else if next.giant <= 0.0 {
+                        next.wear = if next.wear > 0.7 { 1.0 } else { next.wear + 0.3 }
+                        next.vx *= 0.8
+                        next.vy *= 0.8
+                    }
+                    cars[k] = next
+                } else {
+                    hit(mut next, 1.1)
+                    cars[k] = next
+                }
                 o.life = 0.0
                 break
             }
@@ -354,7 +510,17 @@ pub fn ai_powers(cars: Vec<Car>, me: u64, it: Items, t: Track, mut inp: Input) {
             if j != me && near(c.x, c.y, cars[j].x, cars[j].y, 12.0) { go = true }
         }
     }
-    if c.item == GRAPPLE && hook_target(cars, me, t) != me && inp.steer < 0.25 && inp.steer > -0.25 { go = true }
+    if c.item == GRAPPLE && hook_target(cars, me, t, GRAPPLE_RANGE) != me && inp.steer < 0.25 && inp.steer > -0.25 { go = true }
+    if c.item == SWAP && hook_target(cars, me, t, SWAP_RANGE) != me { go = true }
+    if c.item == MINE || c.item == SPIKES {
+        for j in 0..cars.len() {
+            let behind = gap(cars[j].along, c.along, t.length)
+            if j != me && behind > 3.0 && behind < 30.0 { go = true }
+        }
+    }
+    if (c.item == OVERDRIVE || c.item == BLINK) && inp.steer < 0.2 && inp.steer > -0.2 { go = true }
+    if c.item == GRIP_BOOST || c.item == GIANT || c.item == SIPHON || c.item == LIGHTNING { go = true }
+    if c.item == SCRAMBLE && c.place > 1 { go = true }
     if c.item == JAMMER && c.place > 1 { go = true }
     inp.use_item = go
 }

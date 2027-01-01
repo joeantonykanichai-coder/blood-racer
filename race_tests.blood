@@ -135,3 +135,54 @@ test "the new power-ups do what they say" {
     let j = g.cars[0].pull_to
     assert g.cars[0].pull > 0.0 && j != 0
 }
+
+test "the second set of power-ups do what they say" {
+    let g = new_game(0, 3, 1)
+    for k in 0..6 {
+        let c = g.cars[k]
+        c.place = (6 - k).to_u32()
+        c.boost = 0.8
+        g.cars[k] = c
+    }
+    press_item(mut g, MINE)
+    press_item(mut g, SPIKES)
+    let mines: u32 = 0
+    let spikes: u32 = 0
+    for i in 0..g.items.oils.len() {
+        if g.items.oils[i].life > 0.0 && g.items.oils[i].kind == MINE { mines += 1 }
+        if g.items.oils[i].life > 0.0 && g.items.oils[i].kind == SPIKES { spikes += 1 }
+    }
+    assert mines == 1 && spikes == 3
+
+    press_item(mut g, GRIP_BOOST)
+    press_item(mut g, OVERDRIVE)
+    press_item(mut g, GIANT)
+    assert g.cars[0].grippy > 7.0 && g.cars[0].overdrive > 4.0 && g.cars[0].giant > 5.0
+
+    let before = g.cars[0].along
+    press_item(mut g, BLINK)
+    let jumped = g.cars[0].along - before
+    if jumped < 0.0 { jumped += g.track.length }
+    dbg(jumped)
+    assert jumped > 28.0 && jumped < 42.0
+
+    press_item(mut g, SIPHON)
+    assert g.cars[0].boost == 1.0 && g.cars[3].boost == 0.0
+
+    press_item(mut g, SCRAMBLE)
+    assert g.cars[5].scramble > 2.0 && g.cars[0].scramble <= 0.0
+
+    press_item(mut g, LIGHTNING)
+    assert g.cars[5].spin > 1.0
+
+    // swapping takes the place further up the road and hands ours back
+    let h = new_game(0, 3, 1)
+    let from = h.cars[0].along
+    press_item(mut h, SWAP)
+    assert h.cars[0].along > from + 4.0
+    let taken: u32 = 0
+    for k in 1..6 {
+        if h.cars[k].along == from { taken += 1 }
+    }
+    assert taken == 1
+}
