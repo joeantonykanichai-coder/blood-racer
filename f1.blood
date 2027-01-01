@@ -66,6 +66,11 @@ pub fn car_setup(mut c: Car, inp: Input, t: Track, chased: bool, laps: u32, time
         c.top *= 0.82
     }
     if c.fuel <= 0.0 { c.top *= 0.55 }
+    if c.jammed > 0.0 {
+        c.grip *= 0.85
+        c.power *= 0.55
+        c.top *= 0.78
+    }
 
     // wear, fuel and heat
     let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()

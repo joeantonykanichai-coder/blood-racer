@@ -88,4 +88,8 @@ pub struct Car {
     pub grip: f32        // multipliers worked out in f1.blood
     pub power: f32
     pub top: f32
+    pub ghost: f32       // seconds left of passing through everything
+    pub jammed: f32      // seconds left of weak engine and tyres
+    pub pull: f32        // seconds left on the grapple line
+    pub pull_to: u64     // car the line is hooked to
 }

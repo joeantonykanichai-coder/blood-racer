@@ -5,6 +5,11 @@ pub const OIL: u32 = 2
 pub const SHIELD: u32 = 3
 pub const TURBO: u32 = 4
 pub const SHOCK: u32 = 5
+pub const REPAIR: u32 = 6     // mends the wing and gives back some tyre
+pub const GRAPPLE: u32 = 7    // hooks the car ahead and reels you in
+pub const GHOST: u32 = 8      // drive through cars, hazards and grass
+pub const JAMMER: u32 = 9     // saps every car ahead of you
+const GRAPPLE_RANGE: f32 = 55.0
 
 pub const MAX_BOXES: u64 = 12
 pub const MAX_OILS: u64 = 16
@@ -76,6 +81,7 @@ fn gap(a: f32, b: f32, length: f32) -> f32 {
 
 // a shield soaks up one hit; anything else spins the car out
 fn hit(mut c: Car, seconds: f32) {
+    if c.ghost > 0.0 { return }
     if c.shield > 0.0 {
         c.shield = 0.0
     } else if c.spin <= 0.0 {
@@ -87,14 +93,29 @@ fn hit(mut c: Car, seconds: f32) {
 
 // trailing cars tend to get catch-up items, leaders defensive ones
 fn roll(place: u32, seed: u64) -> u32 {
-    let n = seed % 6
-    if place <= 2 {
-        if n < 3 { OIL } else if n < 5 { SHIELD } else { TURBO }
+    let list: Vec<u32> = if place <= 2 {
+        [OIL, SHIELD, TURBO, REPAIR, OIL, SHIELD, GHOST]
     } else if place <= 4 {
-        if n < 2 { ROCKET } else if n == 2 { OIL } else if n == 3 { SHIELD } else if n == 4 { SHOCK } else { TURBO }
+        [ROCKET, OIL, SHIELD, SHOCK, TURBO, REPAIR, GHOST, GRAPPLE, JAMMER, ROCKET]
     } else {
-        if n < 3 { ROCKET } else if n < 5 { TURBO } else { SHOCK }
+        [ROCKET, TURBO, GRAPPLE, SHOCK, JAMMER, ROCKET, GHOST, REPAIR, GRAPPLE]
     }
+    list[seed % list.len()]
+}
+
+// closest car in front that the line can reach
+fn hook_target(cars: Vec<Car>, me: u64, t: Track) -> u64 {
+    let best: f32 = GRAPPLE_RANGE
+    let found = me
+    for j in 0..cars.len() {
+        if j == me { continue }
+        let d = gap(cars[me].along, cars[j].along, t.length)
+        if d > 5.0 && d < best {
+            best = d
+            found = j
+        }
+    }
+    found
 }
 
 fn use_item(mut cars: Vec<Car>, me: u64, mut it: Items, t: Track) {
@@ -123,11 +144,34 @@ fn use_item(mut cars: Vec<Car>, me: u64, mut it: Items, t: Track) {
                 break
             }
         }
+    } else if kind == REPAIR {
+        next.damage = 0.0
+        next.wear = if c.wear > 0.4 { c.wear - 0.4 } else { 0.0 }
+        next.temp = 0.35
+    } else if kind == GHOST {
+        next.ghost = 6.0
+    } else if kind == GRAPPLE {
+        let j = hook_target(cars, me, t)
+        if j == me {
+            // nothing to hook: a smaller kick instead
+            next.vx += c.heading.cos() * 8.0
+            next.vy += c.heading.sin() * 8.0
+        } else {
+            next.pull = 1.8
+            next.pull_to = j
+        }
+    } else if kind == JAMMER {
+        for j in 0..cars.len() {
+            if j == me || cars[j].place >= c.place || cars[j].ghost > 0.0 { continue }
+            let other = cars[j]
+            if other.shield > 0.0 { other.shield = 0.0 } else { other.jammed = 4.0 }
+            cars[j] = other
+        }
     } else if kind == SHOCK {
         for j in 0..cars.len() {
             if j == me { continue }
             let o = cars[j]
-            if !near(c.x, c.y, o.x, o.y, 18.0) { continue }
+            if !near(c.x, c.y, o.x, o.y, 18.0) || o.ghost > 0.0 { continue }
             let dx = o.x - c.x
             let dy = o.y - c.y
             let d = (dx * dx + dy * dy).sqrt()
@@ -174,6 +218,23 @@ pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Trac
         if c.spin > 0.0 { c.spin -= DT }
         if c.hop > 0.0 { c.hop -= DT }
         if c.hop_wait > 0.0 { c.hop_wait -= DT }
+        if c.ghost > 0.0 { c.ghost -= DT }
+        if c.jammed > 0.0 { c.jammed -= DT }
+        if c.pull > 0.0 {
+            c.pull -= DT
+            let o = cars[c.pull_to]
+            let dx = o.x - c.x
+            let dy = o.y - c.y
+            let d = (dx * dx + dy * dy).sqrt()
+            let speed = (c.vx * c.vx + c.vy * c.vy).sqrt()
+            // the line lets go once you arrive, spin, or it stretches too far
+            if d < 6.0 || d > GRAPPLE_RANGE + 20.0 || c.spin > 0.0 {
+                c.pull = 0.0
+            } else if speed < 66.0 {
+                c.vx += dx / d * 34.0 * DT
+                c.vy += dy / d * 34.0 * DT
+            }
+        }
         if inputs[k].hop && c.hop <= 0.0 && c.hop_wait <= 0.0 && c.spin <= 0.0 {
             c.hop = HOP_TIME
             c.hop_wait = 2.0
@@ -213,7 +274,7 @@ pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Trac
         for k in 0..cars.len() {
             let c = cars[k]
             let fresh = o.owner == k && o.life > 23.5
-            if c.hop <= 0.0 && !fresh && near(c.x, c.y, o.x, o.y, 2.6) {
+            if c.hop <= 0.0 && c.ghost <= 0.0 && !fresh && near(c.x, c.y, o.x, o.y, 2.6) {
                 let next = c
                 hit(mut next, 1.1)
                 cars[k] = next
@@ -251,7 +312,7 @@ pub fn step_items(mut cars: Vec<Car>, inputs: Vec<Input>, mut it: Items, t: Trac
         r.heading = h
         for k in 0..cars.len() {
             let c = cars[k]
-            if k != r.owner && near(c.x, c.y, r.x, r.y, 3.2) {
+            if k != r.owner && c.ghost <= 0.0 && near(c.x, c.y, r.x, r.y, 3.2) {
                 let next = c
                 hit(mut next, 1.4)
                 cars[k] = next
@@ -287,5 +348,13 @@ pub fn ai_powers(cars: Vec<Car>, me: u64, it: Items, t: Track, mut inp: Input) {
     }
     if c.item == TURBO && inp.steer < 0.2 && inp.steer > -0.2 { go = true }
     if c.item == SHIELD { go = true }
+    if c.item == REPAIR && (c.damage > 0.2 || c.wear > 0.3) { go = true }
+    if c.item == GHOST {
+        for j in 0..cars.len() {
+            if j != me && near(c.x, c.y, cars[j].x, cars[j].y, 12.0) { go = true }
+        }
+    }
+    if c.item == GRAPPLE && hook_target(cars, me, t) != me && inp.steer < 0.25 && inp.steer > -0.25 { go = true }
+    if c.item == JAMMER && c.place > 1 { go = true }
     inp.use_item = go
 }

@@ -36,7 +36,7 @@ pub fn step_car(mut c: Car, inp: Input, t: Track, grip_scale: f32) {
     c.boosting = inp.boost && c.boost > 0.0
     if c.boosting { c.boost = limit(c.boost - 0.38 * DT, 0.0, 1.0) }
 
-    let top: f32 = (if c.offtrack { GRASS_TOP } else if c.boosting { BOOST_TOP } else { TOP }) * c.top
+    let top: f32 = (if c.offtrack && c.ghost <= 0.0 { GRASS_TOP } else if c.boosting { BOOST_TOP } else { TOP }) * c.top
     let throttle = limit(inp.throttle, 0.0, 1.0)
     if fwd < top {
         let ratio = limit(fwd / top, 0.0, 1.0)
@@ -131,6 +131,7 @@ pub fn collide(mut cars: Vec<Car>) {
             let d2 = dx * dx + dy * dy
             let reach = CAR_RADIUS * 2.0
             if d2 >= reach * reach || d2 < 0.0001 { continue }
+            if a.ghost > 0.0 || b.ghost > 0.0 { continue }
             let d = d2.sqrt()
             let nx = dx / d
             let ny = dy / d
