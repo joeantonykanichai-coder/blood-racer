@@ -6,7 +6,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#1c2b1e;font-family:sy
 canvas{position:fixed;inset:0;width:100vw;height:100vh}
 #menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,14,12,.45)}
 #box{background:#181d22;border-radius:12px;padding:22px 28px;min-width:320px;max-width:92vw;max-height:94vh;overflow:auto;text-align:center}
-h1{margin:0 0 12px;font-size:28px;letter-spacing:2px}
+h1{margin:0 0 14px;font:italic 800 34px Bahnschrift,"Arial Narrow","Roboto Condensed",system-ui,sans-serif;letter-spacing:3px;padding:4px 12px;background:linear-gradient(90deg,transparent,#0a0c10 18%,#0a0c10 82%,transparent);border-top:3px solid #d8432f;border-bottom:3px solid #d8432f;text-shadow:3px 3px 0 #d8432f;animation:slam .35s cubic-bezier(.2,1.6,.4,1)}
+h1.win{color:#ffd21f;border-color:#ffd21f;text-shadow:3px 3px 0 #7a5a00}
+@keyframes slam{from{transform:scale(1.8);opacity:0}to{transform:none;opacity:1}}
 .row{display:flex;gap:8px;justify-content:center;margin:8px 0;flex-wrap:wrap}
 button{font:inherit;color:#fff;background:#2c353d;border:2px solid transparent;border-radius:8px;padding:8px 14px;cursor:pointer}
 button.on{border-color:#ffb020;background:#4a3a18}
@@ -170,7 +172,7 @@ function start() {
 function results() {
   menu.hidden = false; box.textContent = '';
   const place = snap[8+13], time = snap[8+12], old = getBest();
-  el('h1', place === 1 ? 'YOU WIN!' : `FINISHED P${place}`);
+  el('h1', place === 1 ? 'YOU WIN!' : `FINISHED P${place}`, place === 1 ? 'win' : '');
   el('p', `Race ${fmt(time)}   |   Best lap ${fmt(snap[8+11])}`);
   if (!old || time < old) { setBest(time); el('p', 'New record!'); } else el('p', `Record ${fmt(old)}`);
   const r = el('div', '', 'row');
@@ -699,7 +701,8 @@ const ITEMS = ['', 'ROCKET', 'OIL SLICK', 'SHIELD', 'TURBO', 'SHOCKWAVE'];
 const ICON_COLORS = ['', '#ff5a47', '#b9a6ff', '#5fd0ff', '#ffb020', '#8fe8ff'];
 const rings = [];
 let note = '', noteTime = 0;
-const say = (t) => { note = t; noteTime = 1.4; };
+const NOTE_TIME = 1.6;
+const say = (title, style) => { note = { title, ...style }; noteTime = NOTE_TIME; };
 function beep(freq, to, len, type = 'square') {
   if (!ac || muted) return;
   const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime;
@@ -719,12 +722,12 @@ function events() {
     if (prevSnap[o+17] > .1 && !snap[o+17]) emit('shard', x, 1.2, z, 0, 5, 0, 70, 11, 1.5);
     if (!prevSnap[o+18] && snap[o+18]) { emit('dark', x, 1, z, 0, 2, 0, 14, 4, 1); jolt(x, z, .8); }
     if (snap[o+24] > prevSnap[o+24] + .005) { emit('spark', x, .8, z, 0, 5, 0, 30, 9, .8); jolt(x, z, .7); if (!i) beep(150, 50, .2, 'sawtooth'); }
-    if (snap[o+27] > prevSnap[o+27]) { confetti(x, 1.5, z, 25, 4); if (!i) { say('GO GO GO!'); beep(600, 1200, .25); } }
+    if (snap[o+27] > prevSnap[o+27]) { confetti(x, 1.5, z, 25, 4); if (!i) { say('GO GO GO!', {color:'#5dff6a', mark:'go', sub:'pit stop complete'}); beep(600, 1200, .25); } }
     if (i) continue;
-    if (!was && now) { say(ITEMS[now] + '  -  press E'); pickedAt = performance.now()/1000; }
+    if (!was && now) { say(ITEMS[now], {color:ICON_COLORS[now], item:now, sub:'press E to use'}); pickedAt = performance.now()/1000; }
     if (was && !now) beep([0,220,160,400,200,120][was], [0,900,80,800,900,40][was], .35, 'sawtooth');
-    if (!prevSnap[o+18] && snap[o+18]) { say('SPUN OUT!'); beep(600, 60, .6, 'sawtooth'); }
-    if (prevSnap[o+17] > .1 && !snap[o+17]) { say('SHIELD GONE'); beep(900, 300, .2); }
+    if (!prevSnap[o+18] && snap[o+18]) { say('SPUN OUT!', {color:'#ff4a3a', mark:'spin', jitter:true}); beep(600, 60, .6, 'sawtooth'); }
+    if (prevSnap[o+17] > .1 && !snap[o+17]) { say('SHIELD GONE', {color:'#5fd0ff', item:3, broken:true, jitter:true, sub:'you are exposed'}); beep(900, 300, .2); }
     if (prevSnap[o+19] <= 0 && snap[o+19] > 0) beep(250, 600, .15, 'triangle');
     if (prevSnap[o+19] > 0 && snap[o+19] <= 0) { emit('dust', x, .2, z, 0, 1, 0, 16, 5, 1.2); anim[0].pitch = -.07; shake = Math.max(shake, .25); }
   }
@@ -852,6 +855,105 @@ function startLights(left) {
     g.fillStyle = i < n ? '#ff2a1a' : '#3a2020'; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
   }
 }
+const FACE = 'Bahnschrift, "Arial Narrow", "Roboto Condensed", system-ui, sans-serif';
+const easeBack = t => 1 + 2.7*Math.pow(t - 1, 3) + 1.7*Math.pow(t - 1, 2);
+const clamp01 = v => Math.max(0, Math.min(1, v));
+// heavy slanted lettering with a hard drop shadow and a light-to-colour fill
+function title(s, x, y, size, color, align = 'center') {
+  g.font = `italic 800 ${size}px ${FACE}`; g.textAlign = align; g.textBaseline = 'middle'; g.lineJoin = 'round';
+  g.fillStyle = 'rgba(0,0,0,.55)'; g.fillText(s, x + size*.07, y + size*.09);
+  g.lineWidth = size*.16; g.strokeStyle = '#0a0c10'; g.strokeText(s, x, y);
+  const fill = g.createLinearGradient(0, y - size*.45, 0, y + size*.45);
+  fill.addColorStop(0, '#ffffff'); fill.addColorStop(.42, '#ffffff'); fill.addColorStop(.58, color); fill.addColorStop(1, color);
+  g.fillStyle = fill; g.fillText(s, x, y);
+  g.textBaseline = 'alphabetic';
+}
+function slab(x, y, w, h, fill) {
+  const k = h*.35; g.fillStyle = fill; g.beginPath();
+  g.moveTo(x - w/2 + k, y - h/2); g.lineTo(x + w/2 + k, y - h/2); g.lineTo(x + w/2 - k, y + h/2); g.lineTo(x - w/2 - k, y + h/2);
+  g.closePath(); g.fill();
+}
+function badge(kind, x, y, r, color, now) {
+  g.save(); g.translate(x, y); g.lineCap = g.lineJoin = 'round'; g.strokeStyle = g.fillStyle = color; g.lineWidth = r*.24;
+  if (kind === 'go') for (const d of [-.6, .1, .8]) { g.beginPath(); g.moveTo(d*r - r*.4, -r*.7); g.lineTo(d*r + r*.15, 0); g.lineTo(d*r - r*.4, r*.7); g.stroke(); }
+  else if (kind === 'spin') {
+    g.rotate(now*9); g.beginPath(); g.arc(0, 0, r*.65, .5, 5.2); g.stroke();
+    g.beginPath(); g.moveTo(r*.1, -r*.95); g.lineTo(r*.75, -r*.55); g.lineTo(r*.1, -r*.2); g.fill();
+  } else if (kind === 'warn') {
+    g.beginPath(); g.moveTo(0, -r*.9); g.lineTo(r, r*.75); g.lineTo(-r, r*.75); g.closePath(); g.fill();
+    g.fillStyle = '#101216'; g.fillRect(-r*.11, -r*.35, r*.22, r*.6); g.fillRect(-r*.11, r*.4, r*.22, r*.2);
+  } else if (kind === 'radio') {
+    for (const k of [.35, .65, .95]) { g.beginPath(); g.arc(-r*.5, r*.4, r*k*1.2, -1.5, -.05); g.stroke(); }
+    g.beginPath(); g.arc(-r*.5, r*.4, r*.2, 0, 7); g.fill();
+  } else if (kind === 'flag') {
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) { g.fillStyle = (i + j) % 2 ? '#101216' : '#ffffff'; g.fillRect(-r + i*r*.5, -r*.75 + j*r*.5, r*.5, r*.5); }
+  }
+  g.restore();
+}
+// one banner: pops in, sits, slides off. age and life in seconds
+function callout(o, x, y, size, age, life) {
+  const now = performance.now()/1000, inT = clamp01(age/.22), outT = clamp01((age - (life - .25))/.25);
+  const hasIcon = o.item || o.mark, h = size*1.5;
+  g.font = `italic 800 ${size}px ${FACE}`;
+  const tw = g.measureText(o.title).width, iw = hasIcon ? size*1.5 : 0, w = tw + iw + size*1.6;
+  const fit = Math.min(1, (vw*.92)/(w + h));
+  const pop = (1.7 - .7*easeBack(inT))*fit, wobble = o.jitter ? Math.sin(now*70)*Math.max(0, .35 - age)*20 : 0;
+  g.save(); g.globalAlpha = inT*(1 - outT); g.translate(x + wobble + outT*outT*90, y); g.scale(pop, pop);
+  if (o.broken) {                       // glass flying off
+    g.fillStyle = o.color;
+    for (let i = 0; i < 18; i++) {
+      const a = i*2.4, d = w*.3 + age*(90 + (i % 5)*45), px = Math.cos(a)*d, py = Math.sin(a)*d*.35 + age*age*60, r = 4 + (i % 4)*3;
+      g.save(); g.translate(px, py); g.rotate(a + age*(i % 2 ? 7 : -7)); g.globalAlpha = clamp01(1 - age)*.9;
+      g.beginPath(); g.moveTo(-r, -r*.4); g.lineTo(r, 0); g.lineTo(-r*.2, r); g.closePath(); g.fill(); g.restore();
+    }
+  }
+  const back = g.createLinearGradient(-w/2, 0, w/2, 0);
+  back.addColorStop(0, 'rgba(8,10,14,.35)'); back.addColorStop(.18, 'rgba(8,10,14,.88)'); back.addColorStop(.82, 'rgba(8,10,14,.88)'); back.addColorStop(1, 'rgba(8,10,14,.35)');
+  slab(0, 0, w, h, back);
+  slab(0, -h/2 - 2, w*.92, 4, o.color); slab(0, h/2 + 2, w*.92, 4, o.color);
+  for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {       // slashes racing outwards
+    const slide = (1 - inT)*40;
+    g.globalAlpha = inT*(1 - outT)*(1 - i*.28);
+    slab(side*(w/2 + h*.45 + i*13 + slide), 0, 6, h*.8, o.color);
+  }
+  g.globalAlpha = inT*(1 - outT);
+  const left = -(tw + iw)/2;
+  if (hasIcon) {
+    const ix = left + size*.6;
+    if (o.item) { icon(o.item, ix, 0, size*.55); if (o.broken) { g.strokeStyle = '#0a0c10'; g.lineWidth = 4; g.beginPath();
+      g.moveTo(ix + 4, -size*.6); g.lineTo(ix - 5, -size*.1); g.lineTo(ix + 5, size*.1); g.lineTo(ix - 3, size*.6); g.stroke(); } }
+    else badge(o.mark, ix, 0, size*.55, o.color, now);
+  }
+  title(o.title, left + iw + tw/2, size*.05, size, o.color);
+  const shine = (age - .18)/.4;          // one glint sweeping across
+  if (shine > 0 && shine < 1) { g.globalAlpha = .35*(1 - shine); slab(-w/2 + shine*w, 0, size*.35, h, '#ffffff'); g.globalAlpha = inT*(1 - outT); }
+  if (o.sub) {
+    g.font = `700 ${Math.max(11, size*.4)}px ${FACE}`;
+    const sw = g.measureText(o.sub.toUpperCase()).width + 24, sy = h/2 + size*.42;
+    slab(0, sy, sw, size*.58, o.color);
+    g.fillStyle = '#0a0c10'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(o.sub.toUpperCase(), 0, sy + 1); g.textBaseline = 'alphabetic';
+  }
+  g.restore();
+}
+// a banner that stays up while a condition holds; remembers when it appeared so it can pop in
+const since = {};
+function standing(key, on, o, x, y, size) {
+  if (!on) { delete since[key]; return; }
+  const now = performance.now()/1000; since[key] ??= now;
+  callout(o, x, y, size, now - since[key], Infinity);
+}
+const warnY = () => firstPerson ? 118 : Math.max(52, vh*.11);
+let pitFull = 0;
+function goBurst(age) {
+  const x = vw/2, y = vh*.35, size = Math.min(124, vw/6), fade = clamp01((.9 - age)/.3);
+  g.save(); g.globalAlpha = fade; g.translate(x, y);
+  g.fillStyle = 'rgba(93,255,106,.28)';
+  for (let i = 0; i < 16; i++) { g.save(); g.rotate(i*Math.PI/8 + age*.6); g.beginPath(); g.moveTo(size*.5, -3); g.lineTo(size*(1.1 + age*1.6), -10); g.lineTo(size*(1.1 + age*1.6), 10); g.lineTo(size*.5, 3); g.fill(); g.restore(); }
+  const k = 2 - easeBack(clamp01(age/.25)); g.scale(k, k);
+  title('GO!', 0, 0, size, '#3ee652');
+  g.restore();
+}
+
 function powerHud(dt) {
   const item = snap[8+16], y = firstPerson ? 66 : vh - 100;
   const age = performance.now()/1000 - pickedAt, rolling = item && age < .8;
@@ -860,10 +962,10 @@ function powerHud(dt) {
   g.fillStyle = 'rgba(0,0,0,.5)'; g.beginPath(); g.arc(ix, iy, 30*pop, 0, 7); g.fill();
   g.lineWidth = 3; g.strokeStyle = item ? ICON_COLORS[shown] : '#555555'; g.stroke();
   if (item) { icon(shown, ix, iy, 20*pop); if (!rolling) text(`[E] ${ITEMS[item]}`, ix, firstPerson ? iy + 48 : iy - 38, 14, 'center', ICON_COLORS[item]); }
-  if (snap[8+19] < 0) text('SLIPSTREAM', vw/2, vh*.43, 20, 'center', '#8fe8ff');
+  standing('slip', snap[8+19] < 0 && mode === 'race', {title:'SLIPSTREAM', color:'#8fe8ff', mark:'go'}, vw/2, vh*.43, 20);
   if (snap[8+17] > 0) text(`SHIELD ${Math.ceil(snap[8+17])}`, 18, 150, 18, 'left', '#5fd0ff');
   noteTime -= dt;
-  if (noteTime > 0 && snap[0]) text(note, vw/2, vh*.3, 28, 'center', '#ffffff');
+  if (noteTime > 0 && snap[0]) callout(note, vw/2, vh*.3, 30, NOTE_TIME - noteTime, NOTE_TIME);
 }
 
 function bar(x, y, w, v, color, label) {
@@ -890,10 +992,18 @@ function carPanel() {
   text(`top ${top} km/h`, x + 215, y + 133, 14, 'right', top >= 150 ? '#5dff6a' : top >= 130 ? '#ffd21f' : '#ff4a3a');
   const drs = snap[o+25];
   text(drs === 2 ? 'DRS OPEN' : drs === 1 ? 'DRS: press F' : 'DRS', x + 215, y + 95, 13, 'right', drs === 2 ? '#5dff6a' : drs === 1 ? '#ffd21f' : '#777777');
-  if (snap[o+26] > 0) text(`PIT STOP ${snap[o+26].toFixed(1)}`, vw/2, vh*.4, 40, 'center', '#ffd21f');
-  else if (snap[o+28]) text('PIT LANE - speed limited', vw/2, vh*.4, 20, 'center', '#ffd21f');
-  else if (wear >= 1) text('TYRES GONE - pit now, pit lane on the left', vw/2, vh*.14, 22, 'center', '#ff4a3a');
-  else if (wear > .62 || snap[o+24] > .5) text('BOX BOX - pit lane on the left', vw/2, vh*.14, 20, 'center', '#ff8a5a');
+  const stop = snap[o+26], pitX = vw/2, pitY = vh*.42;
+  pitFull = stop > 0 ? Math.max(pitFull, stop) : 0;
+  standing('stop', stop > 0, {title:`PIT STOP  ${stop.toFixed(1)}`, color:'#ffd21f', mark:'flag'}, pitX, pitY, 38);
+  if (stop > 0) {                                   // crew progress
+    const w = Math.min(280, vw*.5), done = clamp01(1 - stop/pitFull);
+    for (let i = 0; i < 14; i++) slab(pitX - w/2 + (i + .5)*w/14, pitY + 48, w/14 - 4, 10, i < done*14 ? '#ffd21f' : 'rgba(0,0,0,.6)');
+  }
+  standing('lane', !stop && snap[o+28] > 0, {title:'PIT LANE', sub:'speed limited', color:'#ffd21f', mark:'warn'}, pitX, pitY, 24);
+  const free = !stop && !snap[o+28] && mode === 'race' && snap[0] === 1;
+  const pulse = .5 + .5*Math.sin(performance.now()/130);
+  standing('gone', free && wear >= 1, {title:'TYRES GONE', sub:'pit now - lane on the left', color: pulse > .5 ? '#ff4a3a' : '#ff8a3a', mark:'warn'}, vw/2, warnY(), 24);
+  standing('box', free && wear < 1 && (wear > .62 || snap[o+24] > .5), {title:'BOX BOX', sub:'pit lane on the left', color:'#ff8a5a', mark:'radio'}, vw/2, warnY(), 22);
 }
 
 let fps = 0, fpsFrames = 0, fpsClock = 0;
@@ -986,7 +1096,15 @@ function cornerWarning() {
   for (let k = 4; k < reach; k += 2) { const d = turnTo(dir(i+k), dir(i+k+8)); if (Math.abs(d) > Math.abs(bend)) bend = d; }
   if (Math.abs(bend) > .7) {
     const arrows = Math.abs(bend) > 1.6 ? 3 : Math.abs(bend) > 1.1 ? 2 : 1;
-    text((bend > 0 ? '>' : '<').repeat(arrows), vw/2, vh*.2, 54, 'center', arrows === 3 ? '#ff4a3a' : '#ffd21f');
+    const way = bend > 0 ? 1 : -1, color = arrows === 3 ? '#ff4a3a' : '#ffd21f', step2 = Math.floor(performance.now()/110) % (arrows + 1);
+    const y = Math.max(warnY() + 58, vh*.2);
+    for (let a = 0; a < arrows; a++) {
+      const x = vw/2 + way*(a - (arrows - 1)/2)*30;
+      g.save(); g.translate(x, y); g.scale(way, 1); g.globalAlpha = a < step2 ? 1 : .45;
+      g.beginPath(); for (const [px, py] of [[-14,-22], [2,-22], [18,0], [2,22], [-14,22], [2,0]]) g.lineTo(px, py);
+      g.closePath(); g.lineWidth = 5; g.lineJoin = 'round'; g.strokeStyle = '#0a0c10'; g.stroke(); g.fillStyle = color; g.fill();
+      g.restore();
+    }
   }
 }
 function text(s, x, y, size, align = 'left', color = '#fff') {
@@ -1015,7 +1133,7 @@ function hud() {
   }
   g.restore();
   if (snap[0] === 0) startLights(snap[1]);
-  else if (snap[2] < 0.9) text('GO!', vw/2, vh*0.35, 110, 'center', '#5dff6a');
+  else if (snap[2] < 0.9) goBurst(snap[2]);
 }
 
 /* ---------- loop ---------- */
